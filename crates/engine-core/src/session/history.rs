@@ -25,6 +25,7 @@ impl Session {
         st.coalesce = None;
         // The step being undone: the layers whose visibility it changed get it back.
         let changed = st.history.current_visibility().to_vec();
+        let left = st.history.row_id(st.history.past_len());
         let doc = st.doc.clone();
         // The label of the step being undone, delivered to edit observers with the pair below.
         let label = st.history.undo_label().unwrap_or("undo").to_owned();
@@ -57,6 +58,8 @@ impl Session {
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
+                channel_cmds::restore_view_after_undo(st, left);
+                crate::symmetry_cmds::restore_state_symmetry(st);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -90,6 +93,7 @@ impl Session {
         let keep_visibility = !self.visibility_undoable();
         let Some(st) = self.active_mut() else { return false };
         st.coalesce = None;
+        let left = st.history.row_id(st.history.past_len());
         let doc = st.doc.clone();
         // The label of the step being redone, delivered to edit observers with the pair below.
         let label = st.history.redo_label().unwrap_or("redo").to_owned();
@@ -107,6 +111,8 @@ impl Session {
                 let before = std::mem::replace(st.doc_mut(), d);
                 let keep_clean = st.keeps_clean(&before);
                 restore_target(st, layers);
+                channel_cmds::restore_view_after_redo(st, left);
+                crate::symmetry_cmds::restore_state_symmetry(st);
                 st.bump_revision(keep_clean);
                 st.last_damage = damage;
                 st.record_damage();
@@ -166,6 +172,7 @@ impl Session {
         // Taking back a selection-only step keeps a clean document clean, as Undo does (#6865).
         let keep_clean = st.keeps_clean(&before);
         restore_target(st, layers);
+        crate::symmetry_cmds::restore_state_symmetry(st);
         st.bump_revision(keep_clean);
         st.last_damage = damage;
         st.record_damage();
