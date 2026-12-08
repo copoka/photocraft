@@ -6727,6 +6727,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "photocraft-collab-adapter"
+version = "0.23.1"
+dependencies = [
+ "photocraft-color",
+ "photocraft-doc",
+ "photocraft-geom",
+ "photocraft-raster",
+ "ruzstd",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "photocraft-color"
 version = "0.24.4"
 dependencies = [
@@ -6981,6 +6994,7 @@ dependencies = [
  "lopdf",
  "miniz_oxide 0.9.1",
  "photocraft-algo",
+ "photocraft-collab-adapter",
  "photocraft-color",
  "photocraft-compose",
  "photocraft-doc",
