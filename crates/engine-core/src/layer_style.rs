@@ -1284,19 +1284,23 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "outerGlow",
             "Outer Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=75,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","spread":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "innerGlow",
             "Inner Glow…",
-            r##"{"color":"#rrggbb","opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=35,"blend":str="screen","technique":"softer|precise","source":"edge|center","choke":0..100,"size":px,"range":1..100=50,"contour":name|curve,"antiAlias":bool,"noise":0..100,"add":bool}"##
         ),
         style_cmd!(
             "stroke",
             "Stroke…",
             r##"{"size":px=1,"position":"inside|outside|center","color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","method":"classic|perceptual|linear|smooth"?,"smoothness":0..100=100,"style":str,"angle":deg,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
-        style_cmd!("colorOverlay", "Color Overlay…", r##"{"color":"#rrggbb","opacity":0..100=100,"blend":str,"add":bool}"##),
+        style_cmd!(
+            "colorOverlay",
+            "Color Overlay…",
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb"|[r,g,b]|color?,"opacity":0..100=100,"blend":str,"add":bool}"##
+        ),
         style_cmd!(
             "gradientOverlay",
             "Gradient Overlay…",
@@ -1315,7 +1319,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "satin",
             "Satin…",
-            r##"{"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"enabled":bool=true,"color":"#rrggbb","opacity":0..100=50,"blend":str,"angle":deg,"distance":px,"size":px,"contour":name|curve,"antiAlias":bool=true,"invert":bool,"add":bool}"##
         ),
         CommandSpec {
             id: "layer.layerStyle.replace",
