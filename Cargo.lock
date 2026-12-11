@@ -6805,6 +6805,7 @@ dependencies = [
 name = "photocraft-collab-adapter"
 version = "0.24.6"
 dependencies = [
+ "js-sys",
  "photocraft-color",
  "photocraft-doc",
  "photocraft-geom",
@@ -6812,6 +6813,9 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

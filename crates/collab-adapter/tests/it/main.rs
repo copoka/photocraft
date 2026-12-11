@@ -1,7 +1,9 @@
 //! Conformance cases for the adapter: tile deltas, per-actor undo, layer fields, structure and
 //! the live-session seam.
 
+mod browser;
 mod frame;
+mod host;
 mod live;
 mod transport;
 
