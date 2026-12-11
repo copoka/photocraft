@@ -6803,7 +6803,7 @@ dependencies = [
 
 [[package]]
 name = "photocraft-collab-adapter"
-version = "0.24.4"
+version = "0.24.6"
 dependencies = [
  "photocraft-color",
  "photocraft-doc",
