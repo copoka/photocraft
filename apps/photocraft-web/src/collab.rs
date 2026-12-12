@@ -42,6 +42,8 @@ pub struct SessionQuery {
     pub relay: Option<String>,
     /// A viewer reads and shows presence; anything else edits.
     pub viewer: bool,
+    /// The cabinet named this peer the document's owner (`role=owner`), so it may commit.
+    pub owner: bool,
 }
 
 impl std::fmt::Debug for SessionQuery {
@@ -55,15 +57,18 @@ impl std::fmt::Debug for SessionQuery {
             .field("actor", &self.actor)
             .field("relay", &self.relay)
             .field("viewer", &self.viewer)
+            .field("owner", &self.owner)
             .finish()
     }
 }
 
 impl SessionQuery {
-    /// Parse `?host=parent&room=…&author=…[&relay=…|&ws=…][&role=viewer]`.
+    /// Parse `?host=parent&room=…&author=…[&relay=…|&ws=…][&role=viewer|owner]`.
     ///
     /// Returns `None` unless the page is an embedded cabinet page with a room and an author, so
-    /// an ordinary single-user URL is never treated as a session.
+    /// an ordinary single-user URL is never treated as a session. `role=owner` makes the replica
+    /// the document's owner (and the one that may commit for the cabinet); `role=viewer` reads
+    /// only; anything else edits.
     pub fn parse(query: &str) -> Option<SessionQuery> {
         let mut host = None;
         let mut room = None;
@@ -102,16 +107,9 @@ impl SessionQuery {
         let author = author.filter(|author| !author.trim().is_empty())?;
         let relay = relay.filter(|relay| relay.starts_with("ws://") || relay.starts_with("wss://"));
         let peer = peer_of(&author);
-        Some(SessionQuery {
-            room,
-            session,
-            token,
-            author: author.clone(),
-            peer,
-            actor: stable_actor(&author),
-            relay,
-            viewer: role.as_deref() == Some("viewer"),
-        })
+        let viewer = role.as_deref() == Some("viewer");
+        let owner = role.as_deref() == Some("owner");
+        Some(SessionQuery { room, session, token, author: author.clone(), peer, actor: stable_actor(&author), relay, viewer, owner })
     }
 
     /// The WebSocket URL this page dials.
@@ -270,7 +268,7 @@ mod lane {
     };
 
     use super::{HistoryCommand, SessionQuery};
-    use crate::host_bridge::{Bridge, ParentSink, Peer, SessionState};
+    use crate::host_bridge::{Bridge, CommandQueue, CommitRequest, ParentSink, Peer, SessionState};
 
     /// What the lane tells the page about its connection.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -397,6 +395,10 @@ mod lane {
         dirty: bool,
         /// The cabinet's outgoing half: `session-state` and `presence` to the embedding page.
         bridge: Bridge<ParentSink>,
+        /// The cabinet's incoming half: `photocraft:commit` requests from the parent.
+        commands: CommandQueue,
+        /// A commit the lane could not start yet because an edit or a request is in flight.
+        pending_commit: Option<CommitRequest>,
     }
 
     /// A reconnect budget per page load; beyond it the page reports the error and stops dialling.
@@ -421,6 +423,9 @@ mod lane {
             let queue = Arc::new(EditQueue::new());
             let observed = Arc::clone(&queue);
             engine.add_edit_observer(Arc::new(move |label, before, after| observed.observe(label, before, after)));
+            let sink = ParentSink::detect();
+            let commands = CommandQueue::default();
+            sink.listen(commands.clone());
             Ok(Lane {
                 panel: ParticipantsPanel::new(query.peer.clone()),
                 query,
@@ -439,7 +444,9 @@ mod lane {
                 reconnects: 0,
                 reconnect_pending: false,
                 dirty: false,
-                bridge: Bridge::hosted(ParentSink::detect()),
+                bridge: Bridge::hosted(sink),
+                commands,
+                pending_commit: None,
             })
         }
 
@@ -462,7 +469,13 @@ mod lane {
 
         /// The relay's role for this peer once joined, the query's role before that.
         fn role(&self) -> Role {
-            self.session.as_ref().map(BrowserSession::role).unwrap_or(if self.query.viewer { Role::Viewer } else { Role::Editor })
+            self.session.as_ref().map(BrowserSession::role).unwrap_or(if self.query.viewer {
+                Role::Viewer
+            } else if self.query.owner {
+                Role::Owner
+            } else {
+                Role::Editor
+            })
         }
 
         /// Whether the undo keys belong to this lane: a page that joined a room routes them to the
@@ -519,6 +532,7 @@ mod lane {
             self.submit(engine);
             self.poll_remote();
             self.show(engine);
+            self.handle_commits();
             self.report_host();
             ctx.request_repaint_after(Duration::from_millis(50));
         }
@@ -573,13 +587,22 @@ mod lane {
             let Some(st) = engine.active() else { return };
             let Some(socket) = self.socket.take() else { return };
             let doc = (**st.doc()).clone();
-            let role = if self.query.viewer { Role::Viewer } else { Role::Editor };
+            let role = if self.query.viewer {
+                Role::Viewer
+            } else if self.query.owner {
+                Role::Owner
+            } else {
+                Role::Editor
+            };
             match BrowserSession::join_from(doc, &self.query.peer, Actor(self.query.actor), role, 200, socket, 0) {
                 Ok(session) => {
                     self.bound = Some(session.doc.id);
                     self.queue.bind(session.doc.id);
                     self.state = LinkState::Joining;
-                    self.session = Some(session);
+                    // The host codec carries structural steps and a join from the relay's
+                    // document; the owner's commit also writes the replica's document through
+                    // it. Without the feature there is no adapter and no lane at all.
+                    self.session = Some(session.with_codec(Box::new(photocraft_io::collab_codec::FormatCodec)));
                 }
                 Err(refusal) => self.refused(refusal),
             }
@@ -749,6 +772,40 @@ mod lane {
             }
         }
 
+        /// Take the cabinet's commit commands and answer them once the lane can.
+        ///
+        /// The owner's replica encodes the document the join adopted (TASK §7), through the same
+        /// host codec the wire uses for structural steps and join documents. A commit waits
+        /// until the local queue is drained and the replica is idle: the cabinet asked to save
+        /// this author's document, and a queued stroke must be in it. A codec refusal is answered
+        /// as `photocraft:failed`; the lane and the open file are untouched.
+        fn handle_commits(&mut self) {
+            while let Some(request) = self.commands.pop() {
+                if self.pending_commit.is_some() {
+                    self.bridge.commit_failed(request.id.as_deref(), "another commit is already waiting for the replica");
+                    continue;
+                }
+                self.pending_commit = Some(request);
+            }
+            if self.pending_commit.is_none() || !self.joined || !self.queue.is_empty() || self.inflight.is_some() {
+                return;
+            }
+            let Some(session) = &mut self.session else { return };
+            if !session.is_idle() {
+                return;
+            }
+            let request = self.pending_commit.take().expect("checked above");
+            match session.commit() {
+                Ok(committed) => {
+                    self.bridge.committed(request.id.as_deref(), committed.version, &committed.bytes);
+                }
+                Err(refusal) => {
+                    log::warn!("photocraft collab: the commit was refused: {refusal}");
+                    self.bridge.commit_failed(request.id.as_deref(), refusal.to_string());
+                }
+            }
+        }
+
         /// Tell the cabinet's iframe how the lane is doing: `session-state` when the status or the
         /// reason changes (a publication refusal that ends the lane included), and `presence`
         /// when the room's people change. Both are deduplicated by the bridge, so reporting on
@@ -898,6 +955,10 @@ mod tests {
 
         let secret = SessionQuery::parse("?host=parent&room=demo&author=a&token=very-secret").expect("a session");
         assert!(!format!("{secret:?}").contains("very-secret"), "debug output redacts the token");
+        let owner = SessionQuery::parse("?host=parent&room=demo&author=a&role=owner").expect("a session");
+        assert!(owner.owner && !owner.viewer, "role=owner is the commit-capable role");
+        let editor = SessionQuery::parse("?host=parent&room=demo&author=a&role=editor").expect("a session");
+        assert!(!editor.owner && !editor.viewer);
     }
 
     #[test]

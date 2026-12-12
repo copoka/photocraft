@@ -7,6 +7,11 @@
 //!   with its reason, so the cabinet can ask for a new session (M96, ADR-0077).
 //! - `photocraft:presence` when the room's people change (a join, a leave, a role): the same
 //!   `participants` array, without the status.
+//! - `photocraft:commit` from the cabinet: `{"type":"photocraft:commit","id":"…"?}` asks the
+//!   owner's replica to encode the joined document for the cabinet.
+//! - `photocraft:committed` back to the cabinet: `{"type":"photocraft:committed","id":"…"?,
+//!   "version":N,"bytes":"<base64 .pcraft>"}`; a codec refusal answers `photocraft:failed` with
+//!   the `id` and the reason, and the open file stays open.
 //!
 //! A participant is `{"peer":"…","role":"owner"|"editor"|"viewer","self":true|false}`: the relay's
 //! peer id the app already shows, never the author's address or the host-bridge token (ADR-0008:
@@ -17,6 +22,10 @@
 //! with a parent on another origin, or a build without the `collab` feature) has no bridge, so
 //! nothing is posted and the single-user app is unchanged.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
 use serde_json::{Map, Value};
 
 /// `photocraft:session-state`, app → host.
@@ -24,6 +33,15 @@ pub const SESSION_STATE: &str = "photocraft:session-state";
 
 /// `photocraft:presence`, app → host.
 pub const PRESENCE: &str = "photocraft:presence";
+
+/// `photocraft:commit`, host → app.
+pub const COMMIT: &str = "photocraft:commit";
+
+/// `photocraft:committed`, app → host.
+pub const COMMITTED: &str = "photocraft:committed";
+
+/// `photocraft:failed`, app → host: a commit the codec refused, with the request's `id`.
+pub const FAILED: &str = "photocraft:failed";
 
 /// The connection status the cabinet shows in its own participant pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +98,71 @@ fn message(kind: &str, fields: &[(&str, Value)]) -> String {
     }
     Value::Object(value).to_string()
 }
+
+/// A `photocraft:commit` from the cabinet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitRequest {
+    /// The cabinet's correlation id, echoed in `photocraft:committed`/`photocraft:failed`.
+    pub id: Option<String>,
+}
+
+impl CommitRequest {
+    /// Read one incoming message; `None` unless it is a commit command with a well-formed body.
+    ///
+    /// The cabinet may post a JSON string or a structured-cloned object (the same value the
+    /// shared web-host contract uses); the caller stringifies the object before calling this.
+    pub fn parse(text: &str) -> Option<CommitRequest> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        if value.get("type").and_then(Value::as_str) != Some(COMMIT) {
+            return None;
+        }
+        let id = match value.get("id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(id)) if !id.trim().is_empty() && id.len() <= 256 => Some(id.clone()),
+            Some(_) => return None,
+        };
+        Some(CommitRequest { id })
+    }
+}
+
+/// The commit commands the cabinet sent and the frame loop has not handled yet.
+///
+/// The queue is cloned into the browser's `message` listener; the lane pops one request per
+/// attempt. A page without a host never receives a request, so the queue stays empty.
+#[derive(Clone, Default)]
+pub struct CommandQueue {
+    inner: Rc<RefCell<VecDeque<CommitRequest>>>,
+}
+
+impl CommandQueue {
+    /// Remember one request. A stalled frame loop is bounded: the oldest request is dropped once
+    /// the queue is full rather than growing without limit.
+    pub fn push(&self, request: CommitRequest) {
+        let mut queue = self.inner.borrow_mut();
+        if queue.len() >= MAX_PENDING_COMMITS {
+            queue.pop_front();
+        }
+        queue.push_back(request);
+    }
+
+    /// The next request, oldest first.
+    pub fn pop(&self) -> Option<CommitRequest> {
+        self.inner.borrow_mut().pop_front()
+    }
+
+    /// Put a request back at the front because the lane cannot commit yet.
+    pub fn unpop(&self, request: CommitRequest) {
+        self.inner.borrow_mut().push_front(request);
+    }
+
+    /// How many requests wait.
+    pub fn len(&self) -> usize {
+        self.inner.borrow().len()
+    }
+}
+
+/// A page that does not drain its commands must not grow the queue forever.
+const MAX_PENDING_COMMITS: usize = 8;
 
 /// What the page says about its connection: the contract's `photocraft:session-state`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,6 +261,36 @@ impl<S: Sink> Bridge<S> {
         self.post(message(PRESENCE, &[("participants", peers_value(participants))]))
     }
 
+    /// Answer a `photocraft:commit` with the encoded document: `photocraft:committed`.
+    ///
+    /// The bytes are base64 for now: the message is a JSON string over the same `Sink` as the
+    /// other host messages. The cabinet stores the decoded bytes as the file's new version.
+    pub fn committed(&self, id: Option<&str>, version: u64, bytes: &[u8]) -> bool {
+        if self.sink.is_none() {
+            return false;
+        }
+        let mut fields = vec![("version", Value::from(version)), ("bytes", Value::String(photocraft_collab_adapter::wire::b64_encode(bytes)))];
+        if let Some(id) = id {
+            fields.push(("id", Value::String(id.to_owned())));
+        }
+        self.post(message(COMMITTED, &fields))
+    }
+
+    /// Answer a `photocraft:commit` the codec refused: `photocraft:failed` with the request id.
+    ///
+    /// A refusal is not a lost connection: the replica stays joined, the file stays open, and the
+    /// cabinet can ask again once the host can encode the document.
+    pub fn commit_failed(&self, id: Option<&str>, error: impl Into<String>) -> bool {
+        if self.sink.is_none() {
+            return false;
+        }
+        let mut fields = vec![("error", Value::String(error.into()))];
+        if let Some(id) = id {
+            fields.push(("id", Value::String(id.to_owned())));
+        }
+        self.post(message(FAILED, &fields))
+    }
+
     fn post(&self, message: String) -> bool {
         match &self.sink {
             Some(sink) => {
@@ -192,11 +305,14 @@ impl<S: Sink> Bridge<S> {
 /// The browser's [`Sink`]: the same-origin parent window of the embedded page.
 #[cfg(all(target_arch = "wasm32", feature = "collab"))]
 mod browser {
-    use wasm_bindgen::JsValue;
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::{JsCast, JsValue};
+    use web_sys::js_sys;
 
-    use super::Sink;
+    use super::{CommandQueue, CommitRequest, Sink};
 
     /// The parent window this page may post to.
+    #[derive(Clone)]
     pub enum ParentSink {
         /// The page is framed by a same-origin parent.
         Parent { parent: web_sys::Window, origin: String },
@@ -219,6 +335,35 @@ mod browser {
                 return ParentSink::None;
             }
             ParentSink::Parent { parent, origin }
+        }
+
+        /// Hear the cabinet's `photocraft:commit` commands on this page's window.
+        ///
+        /// Only the same-origin parent is heard, matching [`Sink::post`]'s direction: a page
+        /// without a host installs nothing. The listener lives as long as the page.
+        pub fn listen(&self, commands: CommandQueue) {
+            let ParentSink::Parent { parent, origin } = self else { return };
+            let (parent, origin) = (parent.clone(), origin.clone());
+            let on_message = Closure::<dyn Fn(web_sys::MessageEvent)>::new(move |event: web_sys::MessageEvent| {
+                if event.origin() != origin || !event.source().is_some_and(|source| js_sys::Object::is(&source, &parent)) {
+                    return;
+                }
+                let data = event.data();
+                let text = match data.as_string() {
+                    Some(text) => text,
+                    None => match js_sys::JSON::stringify(&data) {
+                        Ok(text) => text.as_string().unwrap_or_default(),
+                        Err(_) => return,
+                    },
+                };
+                if let Some(request) = CommitRequest::parse(&text) {
+                    commands.push(request);
+                }
+            });
+            let Some(window) = web_sys::window() else { return };
+            if window.add_event_listener_with_callback("message", on_message.as_ref().unchecked_ref()).is_ok() {
+                on_message.forget();
+            }
         }
     }
 
@@ -348,5 +493,89 @@ mod tests {
         let message: Value = serde_json::from_str(&with_error).expect("JSON");
         assert_eq!(message["error"], "reopen the file");
         assert!(!with_error.contains("token"), "the host-bridge token never rides in a message");
+    }
+}
+
+#[cfg(test)]
+mod commit_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use serde_json::Value;
+
+    use super::{Bridge, COMMITTED, CommandQueue, CommitRequest, FAILED, Sink};
+
+    struct Recorder(Rc<RefCell<Vec<Value>>>);
+
+    impl Sink for Recorder {
+        fn post(&self, message: String) {
+            self.0.borrow_mut().push(serde_json::from_str(&message).expect("the bridge posts JSON"));
+        }
+    }
+
+    fn recorder() -> (Recorder, Rc<RefCell<Vec<Value>>>) {
+        let messages = Rc::new(RefCell::new(Vec::new()));
+        (Recorder(Rc::clone(&messages)), messages)
+    }
+
+    #[test]
+    fn a_commit_command_carries_its_correlation_id() {
+        let command = CommitRequest::parse(r#"{"type":"photocraft:commit","id":"save-7"}"#).expect("a commit");
+        assert_eq!(command.id.as_deref(), Some("save-7"));
+        let bare = CommitRequest::parse(r#"{"type":"photocraft:commit"}"#).expect("an id is optional");
+        assert_eq!(bare.id, None);
+        assert!(CommitRequest::parse(r#"{"type":"photocraft:commit","id":7}"#).is_none(), "an id is a string");
+        assert!(CommitRequest::parse(r#"{"type":"photocraft:presence"}"#).is_none(), "a different message is not a command");
+        assert!(CommitRequest::parse("not json").is_none());
+    }
+
+    #[test]
+    fn the_command_queue_keeps_the_oldest_requests_bounded() {
+        let queue = CommandQueue::default();
+        for id in 0..12 {
+            queue.push(CommitRequest { id: Some(id.to_string()) });
+        }
+        assert_eq!(queue.len(), 8, "a stalled page does not grow the queue without limit");
+        assert_eq!(queue.pop().and_then(|request| request.id).as_deref(), Some("4"));
+        queue.unpop(CommitRequest { id: Some("first".to_owned()) });
+        assert_eq!(queue.pop().and_then(|request| request.id).as_deref(), Some("first"));
+    }
+
+    #[test]
+    fn committed_carries_the_version_and_the_codec_bytes() {
+        let (sink, messages) = recorder();
+        let bridge = Bridge::hosted(sink);
+        let bytes = b".pcraft bytes";
+        assert!(bridge.committed(Some("save-7"), 12, bytes));
+
+        let messages = messages.borrow();
+        assert_eq!(messages[0]["type"], COMMITTED);
+        assert_eq!(messages[0]["version"], 12);
+        assert_eq!(messages[0]["id"], "save-7");
+        let encoded = messages[0]["bytes"].as_str().expect("base64 text");
+        assert_eq!(photocraft_collab_adapter::wire::b64_decode(encoded).expect("base64"), bytes);
+        assert_eq!(messages[0].as_object().expect("an object").len(), 4, "no token and no document name ride along");
+    }
+
+    #[test]
+    fn a_refused_commit_reports_the_reason_with_the_id() {
+        let (sink, messages) = recorder();
+        let bridge = Bridge::hosted(sink);
+        assert!(bridge.commit_failed(Some("save-7"), "Unsupported: no document codec"));
+
+        let messages = messages.borrow();
+        assert_eq!(messages[0]["type"], FAILED);
+        assert_eq!(messages[0]["id"], "save-7");
+        assert!(messages[0]["error"].as_str().unwrap_or_default().contains("Unsupported"));
+    }
+
+    #[test]
+    fn an_unhosted_page_posts_no_commit_answer() {
+        let (sink, messages) = recorder();
+        let bridge: Bridge<Recorder> = Bridge::unhosted();
+        assert!(!bridge.committed(None, 1, b"bytes"));
+        assert!(!bridge.commit_failed(None, "no codec"));
+        assert!(messages.borrow().is_empty());
+        drop(sink);
     }
 }

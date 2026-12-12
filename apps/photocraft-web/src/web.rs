@@ -64,6 +64,10 @@ pub fn start() {
         };
         let q = query();
         let force_cpu = q.contains("cpu");
+        // The hosting cabinet page (`?host=parent`, same origin) passes files in and stores
+        // saves out through the shared `craft::web_host` contract. Without one the page keeps
+        // its own pickers and downloads.
+        let host = craft::web_host::web::Host::connect("photocraft", canvas.as_ref());
         // `?free-mb=N`: the memory gates and the low-memory warning see only N MiB (diagnostics).
         if let Some(mb) = crate::diagnostics::free_mb(&q) {
             photocraft_raster::headroom::simulate_available(Some(crate::diagnostics::free_bytes(mb)));
@@ -106,12 +110,23 @@ pub fn start() {
                     let place_inbox: PlaceInbox = Arc::default();
                     let served: Served = Arc::default();
                     load_font_manifest(served.clone(), cc.egui_ctx.clone());
+                    // The cabinet's `open` arrives through the shared host contract; deliver it
+                    // through the same inbox as a browser drop, so File › Open's path is used.
+                    if let Some(host) = &host {
+                        let inbox = inbox.clone();
+                        let ctx = cc.egui_ctx.clone();
+                        host.listen(move |message| open_from_host(message, &inbox, &ctx));
+                        if let Err(error) = host.post_ready(env!("CARGO_PKG_VERSION"), false) {
+                            log::warn!("photocraft-web: the host was not told the app is ready: {error}");
+                        }
+                    }
                     let (session, warnings) = crate::preset_bridge::session(presets.clone());
                     let actions_revision = session.actions().list.revision();
                     preset_warnings.extend(warnings);
                     let drag = listen_drag(&pen_target);
                     let session_status: SessionStatus = Arc::default();
-                    let mut services = services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag), session_status.clone());
+                    let mut services =
+                        services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag), session_status.clone(), host.clone());
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
@@ -641,7 +656,49 @@ impl eframe::App for WebShell {
     }
 }
 
-fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egui::CursorPosFn, session_status: SessionStatus) -> Services {
+/// Largest document a hosting page may pass through `open`; larger files are refused before
+/// copying, so a hostile page cannot make the tab allocate without bound.
+const MAX_HOST_OPEN_BYTES: usize = 512 * 1024 * 1024;
+
+/// Hand one `open` from the hosting page to the app's inbox, the same path a dropped file takes.
+///
+/// A `File`/`Blob` is read asynchronously; bytes already in an `ArrayBuffer` are copied at once.
+fn open_from_host(message: craft::web_host::web::Message, inbox: &Inbox, ctx: &egui::Context) {
+    let craft::web_host::web::Message::Open { name, data } = message else { return };
+    let name = name.unwrap_or_else(|| "document".to_owned());
+    if data.size() > MAX_HOST_OPEN_BYTES as f64 {
+        log::warn!("photocraft-web: the host's {name:?} is too large ({:.1} MiB); it was not opened", data.size() / (1024.0 * 1024.0));
+        return;
+    }
+    let inbox = inbox.clone();
+    let ctx = ctx.clone();
+    let deliver = move |name: String, bytes: Vec<u8>| {
+        inbox.lock().unwrap_or_else(PoisonError::into_inner).push((name, bytes));
+        ctx.request_repaint();
+    };
+    match data {
+        craft::web_host::web::FileData::Bytes(bytes) => match craft::web_host::web::copy_bytes(&bytes, MAX_HOST_OPEN_BYTES) {
+            Ok(bytes) => deliver(name, bytes),
+            Err(error) => log::warn!("photocraft-web: the host's {name:?} was not copied: {error:?}"),
+        },
+        craft::web_host::web::FileData::Blob(blob) => {
+            wasm_bindgen_futures::spawn_local(async move {
+                match wasm_bindgen_futures::JsFuture::from(blob.array_buffer()).await {
+                    Ok(buffer) => deliver(name, web_sys::js_sys::Uint8Array::new(&buffer).to_vec()),
+                    Err(error) => log::warn!("photocraft-web: the host's file was not read: {error:?}"),
+                }
+            });
+        }
+    }
+}
+
+fn services(
+    inbox: Inbox,
+    place_inbox: PlaceInbox,
+    cursor_pos: photocraft_ui_egui::CursorPosFn,
+    session_status: SessionStatus,
+    host: Option<craft::web_host::web::Host>,
+) -> Services {
     Services {
         session_status: Some(session_status),
         import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
@@ -686,7 +743,12 @@ fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egu
                 reply.send(Some(FileDialogAnswer::SaveTo(name)));
             }
         })),
-        write: Some(Box::new(|path: &str, bytes: &[u8]| download(path, bytes))),
+        write: Some(Box::new(move |path: &str, bytes: &[u8]| match &host {
+            // A hosting page stores the file itself (its own version history, audit and virus
+            // scan); the app only posts the bytes. Without a host, the browser downloads it.
+            Some(host) => host.post_save(path, bytes, None, false),
+            None => download(path, bytes),
+        })),
         // A download may be cancelled and never reports back: it doesn't save the document.
         write_unconfirmed: true,
         inbox: Some(inbox),

@@ -119,7 +119,7 @@ pub mod wire;
 pub mod ws;
 
 pub use codec::{DocumentCodec, NoCodec};
-pub use commit::{CommitReceipt, CommitSink, FailingSink};
+pub use commit::{CommitReceipt, CommitSink, CommittedDocument, FailingSink};
 pub use delta::{
     ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, diff, fingerprint, image_fingerprint, tile_fingerprint, tile_image,
 };

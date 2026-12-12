@@ -22,6 +22,21 @@ pub struct CommitReceipt {
     pub bytes: u64,
 }
 
+/// The serialised document a commit produced for the cabinet.
+///
+/// The bytes are the codec's payload (`.pcraft` in a deployment), not a wire envelope: a commit
+/// is the one place the whole document travels, and the cabinet stores the file. The owner's
+/// replica encodes the document it holds (TASK §7: the commit is built "on the server/at the
+/// owner"); a refusal is a refusal, never a half-encoded file and never a request to reopen the
+/// file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommittedDocument {
+    /// The sequence number the encoded document contained.
+    pub version: u64,
+    /// The codec's serialised document.
+    pub bytes: Vec<u8>,
+}
+
 /// The host-side commit callback: serialise the authoritative document, store it, return the
 /// receipt.
 ///

@@ -1391,6 +1391,7 @@ dependencies = [
  "craft-tracked",
  "craft-ui",
  "craft-update",
+ "craft-web-host",
  "craft-webp",
  "craft-window",
  "egui",
@@ -2693,6 +2694,18 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
+]
+
+[[package]]
+name = "craft-web-host"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=894604f20e3a5856cbda5c3d5fdfe53df63824ad#894604f20e3a5856cbda5c3d5fdfe53df63824ad"
+dependencies = [
+ "craft-host",
+ "craft-platform",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -7280,6 +7293,7 @@ dependencies = [
 name = "photocraft-web"
 version = "0.24.6"
 dependencies = [
+ "craft",
  "craft-image-codecs",
  "craft-psd",
  "eframe",

@@ -29,6 +29,7 @@
 use photocraft_doc::{Document, LayerId};
 
 use crate::codec::{DocumentCodec, NoCodec};
+use crate::commit::CommittedDocument;
 use crate::delta::ChangeSet;
 use crate::presence::PresenceEntry;
 use crate::seam::{Edit, Intent, Peer, Presence, Refusal, RefusalCode, Role};
@@ -244,6 +245,27 @@ impl BrowserSession {
     pub fn sync(&mut self) -> Result<u64, Refusal> {
         self.require_idle()?;
         self.request_receive()
+    }
+
+    /// Serialise the document this replica holds for the cabinet's commit (TASK §7: "on the
+    /// server/at the owner").
+    ///
+    /// The owner's replica is the authoritative document after the join adopted it and every
+    /// delivery was applied, so the host codec writes it to `.pcraft` in one pass, without a
+    /// request and without a second copy on the wire. The commit does not move the version and
+    /// does not touch the journal.
+    ///
+    /// A codec that cannot encode the document is [`RefusalCode::Unsupported`] and changes
+    /// nothing else: unlike a join that needs a document the wire cannot carry, a refused commit
+    /// does not set [`Self::needs_reload`]. The caller may try again after installing a codec,
+    /// and the open file stays open.
+    pub fn commit(&mut self) -> Result<CommittedDocument, Refusal> {
+        self.require_idle()?;
+        if !self.role().may_commit() {
+            return Err(Refusal::new(RefusalCode::NotOwner, "only the owner commits the document for the cabinet"));
+        }
+        let bytes = self.codec.encode_document(&self.doc).map_err(|detail| Refusal::new(RefusalCode::Unsupported, detail))?;
+        Ok(CommittedDocument { version: self.version(), bytes })
     }
 
     /// Tell the session where this peer is working. Allowed to a viewer, never journalled.

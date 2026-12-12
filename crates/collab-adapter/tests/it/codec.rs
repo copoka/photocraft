@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use photocraft_collab_adapter::{
-    DocSession, DocumentCodec, Loopback, MockRelay, RefusalCode, RelayService, Role, Session, WireChanges, WireError, WireSession,
+    BrowserSession, BrowserSocket, DocSession, DocumentCodec, Loopback, MockRelay, RefusalCode, RelayService, Role, Session, WireChanges, WireError,
+    WireSession,
 };
 
 /// One encoded value: a document or a structural step.
@@ -216,4 +217,85 @@ fn a_join_from_the_document_is_refused_without_a_codec() {
     assert_eq!(refusal.code, RefusalCode::Unsupported);
     drop(session);
     thread.join().expect("the service stops");
+}
+
+/// A browser peer joined with (or without) the codec, and the relay service answering its frames.
+fn browser_peer(relay: &MockRelay, name: &str, role: Role, codec: Option<MemoryCodec>) -> (BrowserSession, RelayService) {
+    let mut socket = BrowserSocket::new();
+    socket.on_open();
+    let starting = relay.document().expect("the relay holds a document");
+    let joined = BrowserSession::join_from(starting, name, Actor(1), role, 200, socket, 0).expect("the join frame queues");
+    match codec {
+        Some(codec) => {
+            let session = joined.with_codec(Box::new(codec.clone()));
+            (session, RelayService::with_codec(relay.clone(), name, Box::new(codec)))
+        }
+        None => (joined, RelayService::new(relay.clone(), name)),
+    }
+}
+
+/// Move the frames the browser would hand to its socket into the relay and back.
+fn pump(session: &mut BrowserSession, service: &mut RelayService) {
+    loop {
+        let mut moved = false;
+        while let Some(frame) = session.poll_outgoing() {
+            moved = true;
+            match service.answer(&frame) {
+                Some(answer) => session.on_message(&answer),
+                None => session.on_close(),
+            }
+        }
+        match session.step() {
+            Ok(Some(_)) => continue,
+            Ok(None) if !moved && session.pending_outgoing() == 0 => return,
+            Ok(None) => {}
+            Err(refusal) => panic!("the frame loop was refused: {refusal}"),
+        }
+    }
+}
+
+/// The owner's replica writes the document it joined from through the host codec: the commit is
+/// one pass, it does not move the version, and it never asks the caller to reopen the file.
+#[test]
+fn an_owner_commit_encodes_the_join_document_with_the_codec() {
+    let doc = document();
+    let relay = MockRelay::new(doc.clone());
+    let mut codec = MemoryCodec::new();
+    let (mut alice, mut service) = browser_peer(&relay, "alice", Role::Owner, Some(codec.clone()));
+    pump(&mut alice, &mut service);
+
+    let commit = alice.commit().expect("the owner commits the replica's document");
+    assert_eq!(commit.version, 0, "a commit is not an operation");
+    assert!(!commit.bytes.is_empty());
+    let decoded = codec.decode_document(&commit.bytes).expect("the bytes are the codec's document");
+    assert!(diff(&decoded, &relay.document().expect("the relay holds a document")).expect("both documents read").is_empty());
+    assert!(!alice.needs_reload(), "a commit never makes the page reopen its file");
+    assert!(alice.is_idle(), "the commit sends no request");
+}
+
+/// Without a codec the commit is refused with `Unsupported`; the replica stays joined and the
+/// file stays open (the join boundary's `needs_reload` is not set).
+#[test]
+fn a_commit_without_a_codec_is_unsupported_and_keeps_the_file_open() {
+    let relay = MockRelay::new(document());
+    let (mut alice, mut service) = browser_peer(&relay, "alice", Role::Owner, None);
+    pump(&mut alice, &mut service);
+
+    let refusal = alice.commit().expect_err("there is no encoder");
+    assert_eq!(refusal.code, RefusalCode::Unsupported);
+    assert!(!alice.needs_reload());
+    assert!(alice.is_idle());
+}
+
+/// Only the owner commits: an editor's replica has the same document but not the act.
+#[test]
+fn an_editor_cannot_commit_the_document() {
+    let relay = MockRelay::new(document());
+    let codec = MemoryCodec::new();
+    let (mut bob, mut service) = browser_peer(&relay, "bob", Role::Editor, Some(codec));
+    pump(&mut bob, &mut service);
+
+    let refusal = bob.commit().expect_err("editors do not commit");
+    assert_eq!(refusal.code, RefusalCode::NotOwner);
+    assert!(!bob.needs_reload());
 }
