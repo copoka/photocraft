@@ -37,7 +37,9 @@ fn main() {
 mod native {
     use std::time::{Duration, Instant};
 
-    use photocraft_collab_adapter::{Actor, BridgedLink, BrowserSession, ChangeSet, MockRelay, Refusal, RefusalCode, RelayHost, Role, diff};
+    use photocraft_collab_adapter::{
+        Actor, BridgedLink, BrowserSession, ChangeSet, MockRelay, ParticipantsPanel, Presence, Refusal, RefusalCode, RelayHost, Role, diff,
+    };
     use photocraft_color::{ColorMode, SampleType};
     use photocraft_doc::{Document, Layer, LayerId};
     use photocraft_geom::{Rect, Size};
@@ -156,8 +158,20 @@ mod native {
             if relay.head() != 2 {
                 return Err(format!("the relay sequenced {} operations, not two", relay.head()));
             }
-            self.session.publish_presence(None).map_err(|error| format!("alice presence: {error}"))?;
+            let alice_at = Presence { layer: Some(self.layer), cursor: Some((10.0, 10.0)) };
+            self.session.publish_presence(Some(alice_at)).map_err(|error| format!("alice presence: {error}"))?;
             settle(self, |session| session.is_idle()).map_err(|error| format!("alice presence: {error}"))?;
+            let bob_at = Presence { layer: Some(bob.layer), cursor: Some((20.0, 20.0)) };
+            bob.session.publish_presence(Some(bob_at)).map_err(|error| format!("bob presence: {error}"))?;
+            settle(bob, |session| session.is_idle()).map_err(|error| format!("bob presence: {error}"))?;
+            let mut panel = ParticipantsPanel::new("bob");
+            panel.merge(bob.session.presence());
+            if !panel.rows().iter().any(|row| row.peer == "alice") {
+                return Err("bob's participants panel does not list alice".to_owned());
+            }
+            if panel.self_row().is_none() {
+                return Err("bob's participants panel has no self row".to_owned());
+            }
             Ok(())
         }
     }

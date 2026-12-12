@@ -14,12 +14,17 @@
 //! URL query flags: `?cpu` forces the CPU canvas path (same as `PHOTOCRAFT_CPU_CANVAS=1`);
 //! `?webgl` forces the WebGL2 backend instead of WebGPU; `?free-mb=N` pretends only N MiB can be
 //! allocated, so the memory gates and the low-memory warning can be seen without gigabytes of
-//! images (diagnostics only).
+//! images (diagnostics only). With `--features collab`, `?host=parent&room=…&author=…` joins the
+//! shared room over the cabinet's relay (see [`collab`]).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod diagnostics;
+
+/// The collaboration query and, on wasm32 with `--features collab`, the frame-loop lane.
+#[cfg(any(test, all(target_arch = "wasm32", feature = "collab")))]
+mod collab;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod preset_bridge;

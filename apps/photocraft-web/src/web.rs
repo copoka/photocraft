@@ -73,6 +73,10 @@ pub fn start() {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
+        #[cfg(not(feature = "collab"))]
+        if q.contains("host=parent") && q.contains("room=") {
+            log::warn!("photocraft-web: this build has no collaboration support; ?room= is ignored (build with --features collab)");
+        }
         // Hydrate before constructing an interactive session: a late load must never undo a
         // user deletion/reorder. Storage denial or timeout still opens a usable session.
         let (database, presets, mut preset_warnings) = match crate::indexed_presets::load().await {
@@ -108,6 +112,8 @@ pub fn start() {
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
+                    #[cfg(feature = "collab")]
+                    let collab = start_collab(&q, &mut app.session);
                     if !preset_warnings.is_empty() {
                         photocraft_ui_egui::notices::post(
                             &mut app,
@@ -138,6 +144,8 @@ pub fn start() {
                         ui_language: "",
                         actions_revision,
                         prefs_revision: None,
+                        #[cfg(feature = "collab")]
+                        collab,
                     }))
                 }),
             )
@@ -300,6 +308,32 @@ fn query() -> String {
     web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default()
 }
 
+/// The `?host=parent&room=…&author=…` lane, when the build has collaboration and the page names
+/// a session. A page without those parameters stays single-user; a refused socket is logged and
+/// leaves the page usable (the status bar says so once the lane exists).
+#[cfg(feature = "collab")]
+fn start_collab(query: &str, engine: &mut photocraft_engine::Session) -> Option<crate::collab::Lane> {
+    let parsed = crate::collab::SessionQuery::parse(query)?;
+    let (scheme, host) = web_sys::window()
+        .map(|w| {
+            let location = w.location();
+            (location.protocol().unwrap_or_default(), location.host().unwrap_or_default())
+        })
+        .unwrap_or_default();
+    let Some(relay) = parsed.relay_url(&scheme, &host) else {
+        log::error!("photocraft-web: collaboration has no relay URL for room {:?}", parsed.room);
+        return None;
+    };
+    log::info!("photocraft-web: joining room {:?} as {:?} at {relay}", parsed.room, parsed.peer);
+    match crate::collab::Lane::start(parsed, relay, engine) {
+        Ok(lane) => Some(lane),
+        Err(error) => {
+            log::error!("photocraft-web: collaboration did not start: {error}");
+            None
+        }
+    }
+}
+
 /// Reads the served font manifest, if the host has one, and lists its families in the font menus.
 fn load_font_manifest(served: Served, ctx: egui::Context) {
     wasm_bindgen_futures::spawn_local(async move {
@@ -383,6 +417,9 @@ struct WebShell {
     prefs_revision: Option<u64>,
     /// The interface language whose served script font was last asked for.
     ui_language: &'static str,
+    /// The joined room, when `--features collab` and the query named one.
+    #[cfg(feature = "collab")]
+    collab: Option<crate::collab::Lane>,
 }
 
 impl WebShell {
@@ -506,10 +543,20 @@ impl eframe::App for WebShell {
         }
         self.serve_fonts(ctx);
         self.app.logic_frame(ctx, frame);
+        #[cfg(feature = "collab")]
+        if let Some(lane) = &mut self.collab {
+            lane.pump(ctx, &mut self.app.session);
+        }
         self.save_presets(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // The room and who is in it, above the page like the preset warning: the page's own
+        // status bar belongs to the document, not the browser shell.
+        #[cfg(feature = "collab")]
+        if let Some(lane) = &self.collab {
+            lane.ui(ui);
+        }
         // Only while a change is unsaved. Storage the browser denies from the start (a
         // sandboxed iframe, blocked site data) loses nothing until the first change, and that
         // change brings the banner with the reason.
