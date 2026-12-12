@@ -29,6 +29,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::codec::{DocumentCodec, NoCodec};
+use crate::commit::CommitReceipt;
 use crate::relay::{MockClient, MockRelay};
 use crate::seam::{Accepted, Delivery, Edit, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
 use crate::wire::{self, ClientMsg, ServerMsg, WireDelivery, WireEdit, WireError};
@@ -98,6 +99,22 @@ impl WireSession {
                 Ok(peers)
             }
             other => Err(unexpected(other, "peers")),
+        }
+    }
+
+    /// Ask the relay to commit its authoritative document through its commit sink.
+    ///
+    /// The relay serialises the document it sequenced, not the replica's copy, so an owner whose
+    /// replica missed a delivery still commits the authoritative state. The request carries no
+    /// document and the answer carries no bytes: the sink writes them where the deployment stores
+    /// the file, and the receipt names the version and the size. A relay without a sink answers
+    /// `Unsupported`, which the caller may answer with its own local codec (the browser lane
+    /// does) or report to the cabinet.
+    pub fn commit(&mut self) -> Result<CommitReceipt, Refusal> {
+        let id = self.next_id();
+        match self.request(ClientMsg::Commit { id })? {
+            ServerMsg::Committed { version, bytes, .. } => Ok(CommitReceipt { version, bytes }),
+            other => Err(unexpected(other, "committed")),
         }
     }
 
@@ -411,5 +428,6 @@ fn handle(client: &mut MockClient, msg: ClientMsg, codec: &mut dyn DocumentCodec
             Ok(ServerMsg::PresenceFeed { id, entries })
         }
         ClientMsg::Peers { id } => Ok(ServerMsg::Peers { id, peers: client.peers() }),
+        ClientMsg::Commit { id } => client.commit().map(|receipt| ServerMsg::Committed { id, version: receipt.version, bytes: receipt.bytes }),
     }
 }

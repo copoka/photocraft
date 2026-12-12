@@ -8,10 +8,14 @@
 //! - `photocraft:presence` when the room's people change (a join, a leave, a role): the same
 //!   `participants` array, without the status.
 //! - `photocraft:commit` from the cabinet: `{"type":"photocraft:commit","id":"…"?}` asks the
-//!   owner's replica to encode the joined document for the cabinet.
+//!   owner's replica to commit the session's document for the cabinet.
 //! - `photocraft:committed` back to the cabinet: `{"type":"photocraft:committed","id":"…"?,
-//!   "version":N,"bytes":"<base64 .pcraft>"}`; a codec refusal answers `photocraft:failed` with
-//!   the `id` and the reason, and the open file stays open.
+//!   "version":N,"bytes":<size>}` — a receipt. The document bytes never travel in this JSON:
+//!   when the server committed, they were written by the relay's sink; when the owner's replica
+//!   encoded them, they go through the shared `craft::web_host` save message as a transferred
+//!   `ArrayBuffer` (the same `id`), so a large `.pcraft` is not base64-bloated and not copied
+//!   twice. A refused commit answers `photocraft:failed` with the `id` and the reason, and the
+//!   open file stays open.
 //!
 //! A participant is `{"peer":"…","role":"owner"|"editor"|"viewer","self":true|false}`: the relay's
 //! peer id the app already shows, never the author's address or the host-bridge token (ADR-0008:
@@ -151,11 +155,13 @@ impl CommandQueue {
     }
 
     /// Put a request back at the front because the lane cannot commit yet.
+    #[cfg(test)]
     pub fn unpop(&self, request: CommitRequest) {
         self.inner.borrow_mut().push_front(request);
     }
 
     /// How many requests wait.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.inner.borrow().len()
     }
@@ -214,6 +220,18 @@ pub trait Sink {
     fn post(&self, message: String);
 }
 
+/// Where a commit's bytes go when the owner's replica had to encode them.
+///
+/// The shared `craft::web_host` contract hands the parent page a `save` message whose `bytes` is
+/// a transferred `ArrayBuffer` — the browser moves the buffer instead of copying it or base64
+/// wrapping it in this bridge's JSON. The cabinet correlates it with its commit request by the
+/// same `id`. Tests substitute a recorder; a page without a host has no sink and the lane refuses
+/// the owner-side commit instead of dropping the file.
+pub trait SaveSink {
+    /// Hand the bytes to the host as its save message, correlated by `id`.
+    fn save(&self, name: &str, bytes: &[u8], id: Option<&str>) -> Result<(), String>;
+}
+
 /// The bridge's memory: the last status and the last people, so a frame loop that reports every
 /// pass does not spam the cabinet. Without a sink (an unframed page) nothing is posted.
 pub struct Bridge<S: Sink> {
@@ -261,15 +279,16 @@ impl<S: Sink> Bridge<S> {
         self.post(message(PRESENCE, &[("participants", peers_value(participants))]))
     }
 
-    /// Answer a `photocraft:commit` with the encoded document: `photocraft:committed`.
+    /// Answer a `photocraft:commit` with the receipt: `photocraft:committed`.
     ///
-    /// The bytes are base64 for now: the message is a JSON string over the same `Sink` as the
-    /// other host messages. The cabinet stores the decoded bytes as the file's new version.
-    pub fn committed(&self, id: Option<&str>, version: u64, bytes: &[u8]) -> bool {
+    /// `bytes` is the size the sink or the codec produced, not the document: the bytes travel
+    /// through the shared save message as a transferred `ArrayBuffer` (or stay in the server's
+    /// sink), so this receipt does not repeat them as base64.
+    pub fn committed(&self, id: Option<&str>, version: u64, bytes: u64) -> bool {
         if self.sink.is_none() {
             return false;
         }
-        let mut fields = vec![("version", Value::from(version)), ("bytes", Value::String(photocraft_collab_adapter::wire::b64_encode(bytes)))];
+        let mut fields = vec![("version", Value::from(version)), ("bytes", Value::from(bytes))];
         if let Some(id) = id {
             fields.push(("id", Value::String(id.to_owned())));
         }
@@ -375,10 +394,31 @@ mod browser {
             }
         }
     }
+
+    /// The shared `craft::web_host` save, as a [`super::SaveSink`].
+    ///
+    /// The bytes go as a transferred `ArrayBuffer`: the browser moves the buffer to the parent
+    /// instead of copying it, and this bridge never base64-wraps a whole `.pcraft`. The `id` is
+    /// the cabinet's commit correlation id, so the save answers that request.
+    #[derive(Clone)]
+    pub struct HostSave(craft::web_host::web::Host);
+
+    impl HostSave {
+        /// Wrap the page's host connection.
+        pub fn new(host: craft::web_host::web::Host) -> HostSave {
+            HostSave(host)
+        }
+    }
+
+    impl super::SaveSink for HostSave {
+        fn save(&self, name: &str, bytes: &[u8], id: Option<&str>) -> Result<(), String> {
+            self.0.post_save(name, bytes, id, false)
+        }
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "collab"))]
-pub use browser::ParentSink;
+pub use browser::{HostSave, ParentSink};
 
 #[cfg(test)]
 mod tests {
@@ -503,13 +543,25 @@ mod commit_tests {
 
     use serde_json::Value;
 
-    use super::{Bridge, COMMITTED, CommandQueue, CommitRequest, FAILED, Sink};
+    use super::{Bridge, COMMITTED, CommandQueue, CommitRequest, FAILED, SaveSink, Sink};
 
     struct Recorder(Rc<RefCell<Vec<Value>>>);
 
     impl Sink for Recorder {
         fn post(&self, message: String) {
             self.0.borrow_mut().push(serde_json::from_str(&message).expect("the bridge posts JSON"));
+        }
+    }
+
+    /// A [`SaveSink`] the test reads without a browser; the production one posts a transferred
+    /// `ArrayBuffer` through `craft::web_host`.
+    type SaveRecord = (String, Vec<u8>, Option<String>);
+    struct SaveRecorder(Rc<RefCell<Vec<SaveRecord>>>);
+
+    impl SaveSink for SaveRecorder {
+        fn save(&self, name: &str, bytes: &[u8], id: Option<&str>) -> Result<(), String> {
+            self.0.borrow_mut().push((name.to_owned(), bytes.to_vec(), id.map(str::to_owned)));
+            Ok(())
         }
     }
 
@@ -542,19 +594,27 @@ mod commit_tests {
     }
 
     #[test]
-    fn committed_carries_the_version_and_the_codec_bytes() {
+    fn committed_carries_the_version_and_the_size_as_a_receipt() {
         let (sink, messages) = recorder();
         let bridge = Bridge::hosted(sink);
-        let bytes = b".pcraft bytes";
-        assert!(bridge.committed(Some("save-7"), 12, bytes));
+        assert!(bridge.committed(Some("save-7"), 12, 4096));
 
         let messages = messages.borrow();
         assert_eq!(messages[0]["type"], COMMITTED);
         assert_eq!(messages[0]["version"], 12);
+        assert_eq!(messages[0]["bytes"], 4096, "a size, not the document");
         assert_eq!(messages[0]["id"], "save-7");
-        let encoded = messages[0]["bytes"].as_str().expect("base64 text");
-        assert_eq!(photocraft_collab_adapter::wire::b64_decode(encoded).expect("base64"), bytes);
         assert_eq!(messages[0].as_object().expect("an object").len(), 4, "no token and no document name ride along");
+
+        // The owner-side fallback hands the bytes to the shared save message, correlated by the
+        // same id; the JSON receipt above never carries them.
+        let saved = Rc::new(RefCell::new(Vec::new()));
+        let save = SaveRecorder(Rc::clone(&saved));
+        assert!(save.save("photocraft.pcraft", b".pcraft bytes", Some("save-7")).is_ok());
+        let saved = saved.borrow();
+        assert_eq!(saved[0].0, "photocraft.pcraft");
+        assert_eq!(saved[0].1, b".pcraft bytes");
+        assert_eq!(saved[0].2.as_deref(), Some("save-7"));
     }
 
     #[test]
@@ -573,7 +633,7 @@ mod commit_tests {
     fn an_unhosted_page_posts_no_commit_answer() {
         let (sink, messages) = recorder();
         let bridge: Bridge<Recorder> = Bridge::unhosted();
-        assert!(!bridge.committed(None, 1, b"bytes"));
+        assert!(!bridge.committed(None, 1, 11));
         assert!(!bridge.commit_failed(None, "no codec"));
         assert!(messages.borrow().is_empty());
         drop(sink);

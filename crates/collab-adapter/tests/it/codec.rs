@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 use photocraft_collab_adapter::{
-    BrowserSession, BrowserSocket, DocSession, DocumentCodec, Loopback, MockRelay, RefusalCode, RelayService, Role, Session, WireChanges, WireError,
-    WireSession,
+    BrowserEvent, BrowserSession, BrowserSocket, DocSession, DocumentCodec, Edit, Loopback, MockRelay, Refusal, RefusalCode, RelayService, Role, Session,
+    WireChanges, WireError, WireSession,
 };
 
 /// One encoded value: a document or a structural step.
@@ -235,7 +235,8 @@ fn browser_peer(relay: &MockRelay, name: &str, role: Role, codec: Option<MemoryC
 }
 
 /// Move the frames the browser would hand to its socket into the relay and back.
-fn pump(session: &mut BrowserSession, service: &mut RelayService) {
+fn pump(session: &mut BrowserSession, service: &mut RelayService) -> Result<Vec<BrowserEvent>, Refusal> {
+    let mut events = Vec::new();
     loop {
         let mut moved = false;
         while let Some(frame) = session.poll_outgoing() {
@@ -246,10 +247,13 @@ fn pump(session: &mut BrowserSession, service: &mut RelayService) {
             }
         }
         match session.step() {
-            Ok(Some(_)) => continue,
-            Ok(None) if !moved && session.pending_outgoing() == 0 => return,
+            Ok(Some(event)) => {
+                events.push(event);
+                continue;
+            }
+            Ok(None) if !moved && session.pending_outgoing() == 0 => return Ok(events),
             Ok(None) => {}
-            Err(refusal) => panic!("the frame loop was refused: {refusal}"),
+            Err(refusal) => return Err(refusal),
         }
     }
 }
@@ -262,7 +266,7 @@ fn an_owner_commit_encodes_the_join_document_with_the_codec() {
     let relay = MockRelay::new(doc.clone());
     let mut codec = MemoryCodec::new();
     let (mut alice, mut service) = browser_peer(&relay, "alice", Role::Owner, Some(codec.clone()));
-    pump(&mut alice, &mut service);
+    pump(&mut alice, &mut service).expect("the frame loop answers");
 
     let commit = alice.commit().expect("the owner commits the replica's document");
     assert_eq!(commit.version, 0, "a commit is not an operation");
@@ -279,7 +283,7 @@ fn an_owner_commit_encodes_the_join_document_with_the_codec() {
 fn a_commit_without_a_codec_is_unsupported_and_keeps_the_file_open() {
     let relay = MockRelay::new(document());
     let (mut alice, mut service) = browser_peer(&relay, "alice", Role::Owner, None);
-    pump(&mut alice, &mut service);
+    pump(&mut alice, &mut service).expect("the frame loop answers");
 
     let refusal = alice.commit().expect_err("there is no encoder");
     assert_eq!(refusal.code, RefusalCode::Unsupported);
@@ -293,9 +297,66 @@ fn an_editor_cannot_commit_the_document() {
     let relay = MockRelay::new(document());
     let codec = MemoryCodec::new();
     let (mut bob, mut service) = browser_peer(&relay, "bob", Role::Editor, Some(codec));
-    pump(&mut bob, &mut service);
+    pump(&mut bob, &mut service).expect("the frame loop answers");
 
     let refusal = bob.commit().expect_err("editors do not commit");
     assert_eq!(refusal.code, RefusalCode::NotOwner);
     assert!(!bob.needs_reload());
+}
+
+/// The owner asks the relay to commit its authoritative document: the frame loop sends the
+/// request, the answer is a receipt, and a replica that missed the editor's stroke still commits
+/// the server's pixels.
+#[test]
+fn the_owner_commits_the_relays_document_over_the_wire() {
+    struct Seen(Arc<Mutex<Option<(u64, Document)>>>);
+
+    impl photocraft_collab_adapter::CommitSink for Seen {
+        fn commit(&mut self, doc: &Document, version: u64) -> Result<photocraft_collab_adapter::CommitReceipt, String> {
+            *self.0.lock().map_err(|_| "the test sink was poisoned".to_owned())? = Some((version, doc.clone()));
+            Ok(photocraft_collab_adapter::CommitReceipt { version, bytes: 9 })
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(None));
+    let relay = MockRelay::with_commit(document(), Box::new(Seen(Arc::clone(&seen))));
+    let (mut alice, mut service) = browser_peer(&relay, "alice", Role::Owner, None);
+    pump(&mut alice, &mut service).expect("the frame loop answers");
+
+    // An editor paints while alice is idle; the relay has it, alice's replica has not synced.
+    let mut bob = relay.connect("bob");
+    bob.join(Role::Editor, Some(0)).expect("bob joins");
+    let mut after = relay.document().expect("the relay holds a document");
+    let layer = after.layers[0].id;
+    paint(&mut after, layer, 100, 100, [0.0, 1.0, 0.0, 1.0]);
+    bob.submit(Edit::new("paint.stroke", diff(&relay.document().expect("the relay holds a document"), &after).expect("the stroke reads")), 0)
+        .expect("bob paints");
+    assert_eq!(alice.version(), 0, "alice's replica is behind");
+
+    alice.request_commit().expect("the owner asks the relay");
+    let events = pump(&mut alice, &mut service).expect("the commit answer");
+    let receipt = events.iter().find_map(|event| match event {
+        BrowserEvent::Committed { version, bytes } => Some((*version, *bytes)),
+        _ => None,
+    });
+    assert_eq!(receipt, Some((1, 9)), "the wire carries the relay's receipt, not a document");
+    let (version, committed) = seen.lock().expect("the sink").clone().expect("the sink ran");
+    assert_eq!(version, 1);
+    assert!(diff(&committed, &after).expect("both documents read").is_empty(), "the relay committed its own document");
+    assert_eq!(relay.head(), 1, "a commit is not an operation");
+    assert!(alice.is_idle());
+}
+
+/// A relay with no commit sink refuses the request; the replica stays joined and its local codec
+/// remains the fallback the browser lane uses.
+#[test]
+fn the_server_commit_is_refused_without_a_sink() {
+    let relay = MockRelay::new(document());
+    let (mut alice, mut service) = browser_peer(&relay, "alice", Role::Owner, None);
+    pump(&mut alice, &mut service).expect("the frame loop answers");
+    alice.request_commit().expect("the request leaves the frame loop");
+    let refusal = pump(&mut alice, &mut service).expect_err("the relay has no sink");
+    assert_eq!(refusal.code, RefusalCode::Unsupported);
+    assert!(!alice.needs_reload(), "a refused server commit keeps the file open");
+    assert!(alice.is_idle());
 }

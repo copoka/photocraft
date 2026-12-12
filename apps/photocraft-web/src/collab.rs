@@ -268,7 +268,7 @@ mod lane {
     };
 
     use super::{HistoryCommand, SessionQuery};
-    use crate::host_bridge::{Bridge, CommandQueue, CommitRequest, ParentSink, Peer, SessionState};
+    use crate::host_bridge::{Bridge, CommandQueue, CommitRequest, ParentSink, Peer, SaveSink, SessionState};
 
     /// What the lane tells the page about its connection.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -397,9 +397,26 @@ mod lane {
         bridge: Bridge<ParentSink>,
         /// The cabinet's incoming half: `photocraft:commit` requests from the parent.
         commands: CommandQueue,
-        /// A commit the lane could not start yet because an edit or a request is in flight.
-        pending_commit: Option<CommitRequest>,
+        /// A commit the lane could not start yet because an edit or a request is in flight, or
+        /// one the relay is committing.
+        pending_commit: Option<PendingCommit>,
+        /// Where an owner-side commit hands the bytes when the relay has no sink of its own.
+        save: Option<Box<dyn SaveSink>>,
     }
+
+    /// One `photocraft:commit` the cabinet asked for, and how far it got.
+    enum PendingCommit {
+        /// The lane waits for the local queue to drain and the replica to be idle.
+        Waiting(CommitRequest),
+        /// The relay is serialising its authoritative document; the receipt comes through
+        /// [`BrowserSession::step`]. A refusal the server answers (no sink) falls back to the
+        /// owner's codec.
+        Server(CommitRequest),
+    }
+
+    /// The name the owner-side fallback saves the document under. The cabinet keys the file by its
+    /// session, so the name is cosmetic; it only has to be stable.
+    const COMMIT_FILE_NAME: &str = "photocraft.pcraft";
 
     /// A reconnect budget per page load; beyond it the page reports the error and stops dialling.
     const MAX_RECONNECTS: u8 = 3;
@@ -417,8 +434,9 @@ mod lane {
 
     impl Lane {
         /// Dial the relay and register the engine observer. The join itself waits for the socket's
-        /// `onopen` and for a document.
-        pub fn start(query: SessionQuery, relay: String, engine: &mut Session) -> Result<Lane, String> {
+        /// `onopen` and for a document. `save` is the cabinet's shared save message, used only when
+        /// the relay has no commit sink and the owner's replica must encode the document itself.
+        pub fn start(query: SessionQuery, relay: String, engine: &mut Session, save: Option<Box<dyn SaveSink>>) -> Result<Lane, String> {
             let (link, socket) = WebSocketLink::connect(&relay).map_err(|error| error.to_string())?;
             let queue = Arc::new(EditQueue::new());
             let observed = Arc::clone(&queue);
@@ -447,6 +465,7 @@ mod lane {
                 bridge: Bridge::hosted(sink),
                 commands,
                 pending_commit: None,
+                save,
             })
         }
 
@@ -682,6 +701,11 @@ mod lane {
                         self.next_poll = Instant::now() + POLL;
                     }
                     BrowserEvent::Presence { .. } => presence_seen = true,
+                    BrowserEvent::Committed { version, bytes } => {
+                        if let Some(PendingCommit::Server(request)) = self.pending_commit.take() {
+                            self.bridge.committed(request.id.as_deref(), version, bytes);
+                        }
+                    }
                 }
             }
             if presence_seen && let Some(session) = &self.session {
@@ -694,7 +718,22 @@ mod lane {
                 self.inflight = None;
             }
             if let Some(refusal) = refusal {
-                if refusal.code == RefusalCode::Offline {
+                if matches!(self.pending_commit, Some(PendingCommit::Server(_))) {
+                    // The owner's replica asked the relay to commit and the relay answered. A
+                    // relay without a sink (`Unsupported`) is the fallback path: encode the same
+                    // document here and hand the bytes to the shared save message. Any other
+                    // refusal belongs to the cabinet's request, not to an edit.
+                    if refusal.code == RefusalCode::Unsupported {
+                        self.commit_here();
+                    } else if let Some(PendingCommit::Server(request)) = self.pending_commit.take() {
+                        self.bridge.commit_failed(request.id.as_deref(), refusal.to_string());
+                        if refusal.code == RefusalCode::Offline {
+                            self.reconnect_pending = true;
+                        } else {
+                            self.refused(refusal);
+                        }
+                    }
+                } else if refusal.code == RefusalCode::Offline {
                     self.reconnect_pending = true;
                 } else {
                     self.refused(refusal);
@@ -774,30 +813,69 @@ mod lane {
 
         /// Take the cabinet's commit commands and answer them once the lane can.
         ///
-        /// The owner's replica encodes the document the join adopted (TASK §7), through the same
-        /// host codec the wire uses for structural steps and join documents. A commit waits
+        /// The relay commits its own authoritative document first (`BrowserSession::request_commit`):
+        /// the document the cabinet gets is then the server's, not whichever replica happened to
+        /// answer, so an owner that missed a delivery cannot commit stale pixels. Only a relay
+        /// with no sink answers `Unsupported`; then the owner's replica encodes the document the
+        /// join adopted, through the same host codec the wire uses for structural steps, and the
+        /// bytes go to the shared save message (a transferred `ArrayBuffer`). A commit waits
         /// until the local queue is drained and the replica is idle: the cabinet asked to save
-        /// this author's document, and a queued stroke must be in it. A codec refusal is answered
-        /// as `photocraft:failed`; the lane and the open file are untouched.
+        /// this author's document, and a queued stroke must be in it. A refusal is answered as
+        /// `photocraft:failed`; the lane and the open file are untouched.
         fn handle_commits(&mut self) {
             while let Some(request) = self.commands.pop() {
                 if self.pending_commit.is_some() {
                     self.bridge.commit_failed(request.id.as_deref(), "another commit is already waiting for the replica");
                     continue;
                 }
-                self.pending_commit = Some(request);
+                self.pending_commit = Some(PendingCommit::Waiting(request));
             }
-            if self.pending_commit.is_none() || !self.joined || !self.queue.is_empty() || self.inflight.is_some() {
+            if !matches!(self.pending_commit, Some(PendingCommit::Waiting(_))) || !self.joined || !self.queue.is_empty() || self.inflight.is_some() {
                 return;
             }
             let Some(session) = &mut self.session else { return };
             if !session.is_idle() {
                 return;
             }
-            let request = self.pending_commit.take().expect("checked above");
+            match session.request_commit() {
+                Ok(_) => {
+                    if let Some(PendingCommit::Waiting(request)) = self.pending_commit.take() {
+                        self.pending_commit = Some(PendingCommit::Server(request));
+                    }
+                }
+                Err(refusal) => {
+                    log::warn!("photocraft collab: the server commit was not sent: {refusal}");
+                    if let Some(PendingCommit::Waiting(request)) = self.pending_commit.take() {
+                        self.bridge.commit_failed(request.id.as_deref(), refusal.to_string());
+                    }
+                }
+            }
+        }
+
+        /// The relay has no commit sink: encode the replica's document and hand the bytes to the
+        /// shared save message. The cabinet correlates them with its commit request by `id`.
+        fn commit_here(&mut self) {
+            let Some(PendingCommit::Server(request)) = self.pending_commit.take() else { return };
+            let Some(session) = &mut self.session else {
+                self.bridge.commit_failed(request.id.as_deref(), "the replica is not joined");
+                return;
+            };
             match session.commit() {
                 Ok(committed) => {
-                    self.bridge.committed(request.id.as_deref(), committed.version, &committed.bytes);
+                    let size = committed.bytes.len() as u64;
+                    let sent = match &self.save {
+                        Some(save) => save.save(COMMIT_FILE_NAME, &committed.bytes, request.id.as_deref()),
+                        None => Err("this page has no host save message for the commit bytes".to_owned()),
+                    };
+                    match sent {
+                        Ok(()) => {
+                            self.bridge.committed(request.id.as_deref(), committed.version, size);
+                        }
+                        Err(error) => {
+                            log::warn!("photocraft collab: the commit bytes were not handed to the host: {error}");
+                            self.bridge.commit_failed(request.id.as_deref(), error);
+                        }
+                    }
                 }
                 Err(refusal) => {
                     log::warn!("photocraft collab: the commit was refused: {refusal}");
