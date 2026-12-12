@@ -1,0 +1,723 @@
+//! The collaboration half of the browser page: the query contract and, on wasm32 with
+//! `--features collab`, the frame-loop lane over the adapter's browser transport.
+//!
+//! The cabinet embeds the page as `?host=parent&room=<room>&author=<email>`. The room names the
+//! relay, the author is the identity the cabinet authenticated; the relay URL is the cabinet's
+//! own `wss://` endpoint unless `relay=` (or `ws=`) names one, which keeps local development and
+//! the conformance example on a plain `ws://` host. The token never travels in the URL
+//! (ADR-0008); TLS is terminated by the cabinet.
+//!
+//! A build without the feature refuses the parameters instead of half-enabling collaboration:
+//! the query parser is compiled for tests on the host too, but the lane, its dependency and its
+//! `web-sys` features exist only in a `collab` build. A single-user build carries none of them.
+//!
+//! The lane is deliberately a *view* of the replica: [`BrowserSession`] owns the authoritative
+//! document, the engine keeps showing it, and an edit that came from the engine is diffed by the
+//! observer and submitted. Deliveries are applied only once the local queue is empty, so an
+//! unsent local edit is never overwritten by a remote one; the relay's answer for the queued
+//! operation follows and carries both. This is the wiring increment: undo stays the engine's
+//! local history on the writing side, and the adapter's per-user undo journal is not yet on a
+//! keyboard shortcut (see `docs/collab/adapters.md`).
+
+/// The collaboration parameters of the page's query string.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionQuery {
+    /// The relay's room name; URL-safe so it can be a path segment.
+    pub room: String,
+    /// The author as the cabinet named it (an email, usually): shown, not sent.
+    pub author: String,
+    /// The peer id the relay's host accepts: ASCII letters, digits, `-`, `_`, at most 64 bytes.
+    pub peer: String,
+    /// A stable actor id for this author's undo log, derived from the author string.
+    pub actor: u64,
+    /// An explicit relay base URL (`ws://`/`wss://`), for local development and conformance.
+    pub relay: Option<String>,
+    /// A viewer reads and shows presence; anything else edits.
+    pub viewer: bool,
+}
+
+impl SessionQuery {
+    /// Parse `?host=parent&room=…&author=…[&relay=…|&ws=…][&role=viewer]`.
+    ///
+    /// Returns `None` unless the page is an embedded cabinet page with a room and an author, so
+    /// an ordinary single-user URL is never treated as a session.
+    pub fn parse(query: &str) -> Option<SessionQuery> {
+        let mut host = None;
+        let mut room = None;
+        let mut author = None;
+        let mut relay = None;
+        let mut role = None;
+        for pair in query.trim_start_matches('?').split('&').filter(|pair| !pair.is_empty()) {
+            let (name, value) = pair.split_once('=')?;
+            let value = decode(value);
+            match name {
+                "host" => host = Some(value),
+                "room" => room = Some(value),
+                "author" => author = Some(value),
+                "relay" | "ws" => relay = Some(value),
+                "role" => role = Some(value),
+                _ => {}
+            }
+        }
+        if host.as_deref() != Some("parent") {
+            return None;
+        }
+        let room = room.filter(|room| valid_room(room))?;
+        let author = author.filter(|author| !author.trim().is_empty())?;
+        let relay = relay.filter(|relay| relay.starts_with("ws://") || relay.starts_with("wss://"));
+        let peer = peer_of(&author);
+        Some(SessionQuery { room, author: author.clone(), peer, actor: stable_actor(&author), relay, viewer: role.as_deref() == Some("viewer") })
+    }
+
+    /// The WebSocket URL this page dials.
+    ///
+    /// An explicit `relay=` is used as the base and gets the peer appended when it names none.
+    /// Otherwise the cabinet's endpoint is `wss://<page host>/collab/<room>/session?peer=…`
+    /// (`ws://` on a plain-HTTP development page).
+    pub fn relay_url(&self, page_scheme: &str, page_host: &str) -> Option<String> {
+        if page_host.is_empty() {
+            return None;
+        }
+        if let Some(base) = &self.relay {
+            let mut url = base.replace("{room}", &self.room).replace("{peer}", &self.peer);
+            if !url.contains("peer=") {
+                url.push(if url.contains('?') { '&' } else { '?' });
+                url.push_str("peer=");
+                url.push_str(&self.peer);
+            }
+            return Some(url);
+        }
+        let scheme = if page_scheme == "https:" || page_scheme == "wss:" { "wss" } else { "ws" };
+        Some(format!("{scheme}://{page_host}/collab/{}/session?peer={}", self.room, self.peer))
+    }
+}
+
+/// The room must be one URL path segment, so a query cannot redirect the socket.
+fn valid_room(room: &str) -> bool {
+    !room.is_empty() && room.len() <= 128 && room.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// Decode `%XX` (and `+` as a space) in a query value. Malformed escapes stay as they are.
+fn decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => match (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                (Some(hi), Some(lo)) => {
+                    out.push(hi << 4 | lo);
+                    i += 3;
+                }
+                _ => {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            },
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// A relay peer name from an author: the accepted alphabet, truncated, with a short hash so two
+/// addresses that sanitise alike do not share a peer id.
+fn peer_of(author: &str) -> String {
+    let mut prefix: String = author.chars().take(40).map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+    if prefix.is_empty() {
+        prefix = "peer".to_owned();
+    }
+    let hash = fnv1a(author.as_bytes());
+    format!("{prefix}-{hash:08x}")
+}
+
+/// A stable nonzero actor id for an author (the adapter's `Actor(0)` is reserved/unnamed).
+fn stable_actor(author: &str) -> u64 {
+    let id = fnv1a(author.as_bytes());
+    if id == 0 { 1 } else { id }
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+// ---------------------------------------------------------------------------------------------
+// The frame-loop lane (wasm32 with `--features collab`).
+
+#[cfg(all(target_arch = "wasm32", feature = "collab"))]
+mod lane {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use photocraft_doc::{DocId, Document, LayerId};
+    use photocraft_engine::Session;
+    use photocraft_ui_egui::i18n;
+
+    use photocraft_collab_adapter::{
+        Actor, BrowserEvent, BrowserSession, BrowserSocket, ChangeSet, ParticipantsPanel, Presence, Refusal, RefusalCode, Role, WebSocketEvent, WebSocketLink,
+        diff,
+    };
+
+    use super::SessionQuery;
+
+    /// What the lane tells the page about its connection.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum LinkState {
+        /// The socket is up and the lane waits for the page to open a document.
+        WaitingForDocument,
+        /// The browser socket is connecting (or reconnecting).
+        Connecting,
+        /// The join request is in flight.
+        Joining,
+        /// The replica is joined and syncing.
+        Live,
+        /// The socket closed; a reconnect is scheduled.
+        Reconnecting,
+        /// The relay refused the tail; the page must reopen the file.
+        ReloadRequired,
+        /// The lane stopped; the text says why.
+        Unavailable(String),
+    }
+
+    impl LinkState {
+        /// An English label; the UI passes it through [`i18n::t`].
+        pub fn label(&self) -> &str {
+            match self {
+                LinkState::WaitingForDocument => "Waiting for a document",
+                LinkState::Connecting => "Connecting",
+                LinkState::Joining => "Joining",
+                LinkState::Live => "Live",
+                LinkState::Reconnecting => "Reconnecting",
+                LinkState::ReloadRequired => "Reopen the file to rejoin",
+                LinkState::Unavailable(reason) => reason,
+            }
+        }
+    }
+
+    /// The edits the engine made since the lane joined, bounded so a stalled socket cannot grow
+    /// without limit. The observer writes; the lane reads.
+    pub struct EditQueue {
+        bound: AtomicU64,
+        suppress: AtomicBool,
+        pending: Mutex<VecDeque<(String, ChangeSet)>>,
+    }
+
+    /// A hung socket must not turn every brush stroke into an unbounded queue; the oldest edit is
+    /// dropped (and the page shows the lane as behind) once this many wait.
+    const MAX_PENDING_EDITS: usize = 64;
+
+    impl EditQueue {
+        pub fn new() -> EditQueue {
+            EditQueue { bound: AtomicU64::new(0), suppress: AtomicBool::new(false), pending: Mutex::new(VecDeque::new()) }
+        }
+
+        fn bind(&self, doc: DocId) {
+            self.bound.store(doc.0, Ordering::SeqCst);
+        }
+
+        fn unbind(&self) {
+            self.bound.store(0, Ordering::SeqCst);
+        }
+
+        /// The engine observer: diff the pair and queue its delta for this document.
+        fn observe(&self, label: &str, before: &Document, after: &Document) {
+            if self.suppress.load(Ordering::SeqCst) || before.id.0 != self.bound.load(Ordering::SeqCst) {
+                return;
+            }
+            let Ok(changes) = diff(before, after) else {
+                log::warn!("photocraft collab: the edit {label:?} could not be diffed");
+                return;
+            };
+            if changes.is_empty() {
+                return;
+            }
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            if pending.len() >= MAX_PENDING_EDITS {
+                pending.pop_front();
+                log::warn!("photocraft collab: dropped the oldest unsent edit; the socket is behind");
+            }
+            pending.push_back((label.to_owned(), changes));
+        }
+
+        fn pop(&self) -> Option<(String, ChangeSet)> {
+            self.pending.lock().unwrap_or_else(PoisonError::into_inner).pop_front()
+        }
+
+        fn unpop(&self, edit: (String, ChangeSet)) {
+            self.pending.lock().unwrap_or_else(PoisonError::into_inner).push_front(edit);
+        }
+
+        fn is_empty(&self) -> bool {
+            self.pending.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+        }
+
+        fn suppress_while(&self, f: impl FnOnce()) {
+            self.suppress.store(true, Ordering::SeqCst);
+            f();
+            self.suppress.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// One joined room over the page's socket.
+    pub struct Lane {
+        query: SessionQuery,
+        relay: String,
+        link: WebSocketLink,
+        /// The socket not yet handed to [`BrowserSession`] (before `onopen`, or before a document
+        /// exists).
+        socket: Option<BrowserSocket>,
+        session: Option<BrowserSession>,
+        queue: Arc<EditQueue>,
+        panel: ParticipantsPanel,
+        state: LinkState,
+        joined: bool,
+        socket_open: bool,
+        bound: Option<DocId>,
+        /// The submitted edit the relay has not answered yet, kept so a stale base can requeue it.
+        inflight: Option<(String, ChangeSet)>,
+        last_layer: Option<LayerId>,
+        next_poll: Instant,
+        reconnects: u8,
+        /// The socket closed (or a request lost it); a reconnect starts once no request is in
+        /// flight.
+        reconnect_pending: bool,
+        /// A step's authoritative document changed and should be shown once the queue drains.
+        dirty: bool,
+    }
+
+    /// A reconnect budget per page load; beyond it the page reports the error and stops dialling.
+    const MAX_RECONNECTS: u8 = 3;
+    /// How often a joined replica asks for remote deliveries when it has nothing to send.
+    const POLL: Duration = Duration::from_millis(250);
+
+    impl Lane {
+        /// Dial the relay and register the engine observer. The join itself waits for the socket's
+        /// `onopen` and for a document.
+        pub fn start(query: SessionQuery, relay: String, engine: &mut Session) -> Result<Lane, String> {
+            let (link, socket) = WebSocketLink::connect(&relay).map_err(|error| error.to_string())?;
+            let queue = Arc::new(EditQueue::new());
+            let observed = Arc::clone(&queue);
+            engine.add_edit_observer(Arc::new(move |label, before, after| observed.observe(label, before, after)));
+            Ok(Lane {
+                panel: ParticipantsPanel::new(query.peer.clone()),
+                query,
+                relay,
+                link,
+                socket: Some(socket),
+                session: None,
+                queue,
+                state: LinkState::Connecting,
+                joined: false,
+                socket_open: false,
+                bound: None,
+                inflight: None,
+                last_layer: None,
+                next_poll: Instant::now() + POLL,
+                reconnects: 0,
+                reconnect_pending: false,
+                dirty: false,
+            })
+        }
+
+        pub fn status_text(&self) -> String {
+            match &self.state {
+                LinkState::Live => {
+                    let count = self.panel.len().to_string();
+                    i18n::fmt(i18n::t("Live, {count} in the room"), &[("count", &count)])
+                }
+                other => format!("{} · {}", i18n::t("Collaboration"), i18n::t(other.label())),
+            }
+        }
+
+        /// Draw the collaboration bar into the page's existing top strip.
+        pub fn ui(&self, ui: &mut egui::Ui) {
+            egui::Panel::top("browser_collab").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(self.status_text());
+                    let rows = self.panel.rows();
+                    if rows.is_empty() {
+                        ui.separator();
+                        ui.label(i18n::fmt(i18n::t("Room {room}"), &[("room", &self.query.room)]));
+                    }
+                    for row in rows {
+                        ui.separator();
+                        let role = match row.role {
+                            Role::Owner => i18n::t("Owner"),
+                            Role::Editor => i18n::t("Editor"),
+                            Role::Viewer => i18n::t("Viewer"),
+                        };
+                        let name = if row.is_self { format!("{} ({role})", self.query.author) } else { format!("{} ({role})", row.peer) };
+                        ui.label(name);
+                    }
+                });
+            });
+        }
+
+        /// One frame loop pass: socket callbacks to the replica, its frames to the socket, then the
+        /// replica's answer to the engine.
+        pub fn pump(&mut self, ctx: &egui::Context, engine: &mut Session) {
+            self.drain_events(ctx);
+            self.join_when_ready(engine);
+            self.send_frames(ctx);
+            self.step();
+            if self.reconnect_pending && self.session.as_ref().is_none_or(BrowserSession::is_idle) {
+                self.reconnect_pending = false;
+                self.lost(ctx);
+            }
+            self.submit(engine);
+            self.poll_remote();
+            self.show(engine);
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+
+        fn drain_events(&mut self, ctx: &egui::Context) {
+            while let Some(event) = self.link.poll_event() {
+                match event {
+                    WebSocketEvent::Opened => {
+                        self.socket_open = true;
+                        self.open_handshake();
+                    }
+                    WebSocketEvent::Message(bytes) => {
+                        if let Some(session) = &mut self.session {
+                            session.on_message(&bytes);
+                        }
+                    }
+                    WebSocketEvent::Closed { .. } | WebSocketEvent::Failed(_) => {
+                        self.socket_open = false;
+                        if let Some(session) = &mut self.session {
+                            session.on_close();
+                            self.reconnect_pending = true;
+                        } else {
+                            self.lost(ctx);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// The first `onopen` (or a reopened one) hands the socket to the replica when it exists,
+        /// or leaves it for [`Self::join_when_ready`] when a document has not opened yet.
+        fn open_handshake(&mut self) {
+            if let Some(session) = &mut self.session {
+                if let Some(socket) = self.socket.take() {
+                    session.on_open();
+                    match session.reopen(socket) {
+                        Ok(_) => self.state = LinkState::Joining,
+                        Err(refusal) => self.refused(refusal),
+                    }
+                }
+            } else if self.socket.is_some() {
+                self.state = LinkState::WaitingForDocument;
+            }
+        }
+
+        /// Join once the document exists. The socket itself opened earlier; the join request is
+        /// sent now, so a page that starts on its home screen joins when the file appears.
+        fn join_when_ready(&mut self, engine: &mut Session) {
+            if self.session.is_some() || !self.socket_open || !matches!(self.state, LinkState::WaitingForDocument | LinkState::Connecting) {
+                return;
+            }
+            let Some(st) = engine.active() else { return };
+            let Some(socket) = self.socket.take() else { return };
+            let doc = (**st.doc()).clone();
+            let role = if self.query.viewer { Role::Viewer } else { Role::Editor };
+            match BrowserSession::join_from(doc, &self.query.peer, Actor(self.query.actor), role, 200, socket, 0) {
+                Ok(session) => {
+                    self.bound = Some(session.doc.id);
+                    self.queue.bind(session.doc.id);
+                    self.state = LinkState::Joining;
+                    self.session = Some(session);
+                }
+                Err(refusal) => self.refused(refusal),
+            }
+        }
+
+        fn lost(&mut self, ctx: &egui::Context) {
+            self.inflight = None;
+            if self.reconnects >= MAX_RECONNECTS {
+                self.state = LinkState::Unavailable(i18n::t("The connection was lost").to_owned());
+                return;
+            }
+            self.state = LinkState::Reconnecting;
+            match WebSocketLink::connect(&self.relay) {
+                Ok((link, socket)) => {
+                    self.reconnects += 1;
+                    self.link = link;
+                    self.socket = Some(socket);
+                    self.socket_open = false;
+                    self.state = LinkState::Connecting;
+                    ctx.request_repaint();
+                }
+                Err(error) => {
+                    self.reconnects = MAX_RECONNECTS;
+                    self.state = LinkState::Unavailable(error.to_string());
+                }
+            }
+        }
+
+        fn send_frames(&mut self, _ctx: &egui::Context) {
+            let Some(session) = &mut self.session else { return };
+            let mut failed = false;
+            while let Some(frame) = session.poll_outgoing() {
+                if let Err(error) = self.link.send_frame(&frame) {
+                    log::warn!("photocraft collab: frame not sent: {error}");
+                    session.on_close();
+                    failed = true;
+                    break;
+                }
+            }
+            if failed {
+                self.reconnect_pending = true;
+            }
+        }
+
+        fn step(&mut self) {
+            let (events, refusal, needs_reload) = {
+                let Some(session) = &mut self.session else { return };
+                let mut events = Vec::new();
+                let mut refusal = None;
+                loop {
+                    match session.step() {
+                        Ok(Some(event)) => events.push(event),
+                        Ok(None) => break,
+                        Err(error) => {
+                            refusal = Some(error);
+                            break;
+                        }
+                    }
+                }
+                (events, refusal, session.needs_reload())
+            };
+            let mut presence_seen = false;
+            for event in events {
+                match event {
+                    BrowserEvent::Joined { replayed, .. } => {
+                        self.joined = true;
+                        self.state = LinkState::Live;
+                        if replayed > 0 {
+                            self.dirty = true;
+                        }
+                        presence_seen = true;
+                    }
+                    BrowserEvent::Accepted { .. } => {}
+                    BrowserEvent::Synced { .. } => {
+                        self.inflight = None;
+                        self.dirty = true;
+                        self.next_poll = Instant::now() + POLL;
+                    }
+                    BrowserEvent::Presence { .. } => presence_seen = true,
+                }
+            }
+            if presence_seen && let Some(session) = &self.session {
+                let entries = session.presence();
+                self.panel.merge(entries);
+            }
+            if needs_reload {
+                self.state = LinkState::ReloadRequired;
+                self.joined = false;
+                self.inflight = None;
+            }
+            if let Some(refusal) = refusal {
+                if refusal.code == RefusalCode::Offline {
+                    self.reconnect_pending = true;
+                } else {
+                    self.refused(refusal);
+                }
+            }
+        }
+
+        fn submit(&mut self, engine: &mut Session) {
+            if !self.joined || !self.queue.is_empty() || self.inflight.is_some() {
+                return;
+            }
+            let Some(session) = &mut self.session else { return };
+            if !session.is_idle() {
+                return;
+            }
+            // Presence moves first: it is allowed to a viewer and costs no sequence number.
+            let layer = engine.active().filter(|st| Some(st.doc.id) == self.bound).and_then(|st| st.active_layer());
+            if layer != self.last_layer && session.publish_presence(Some(Presence { layer, cursor: None })).is_ok() {
+                self.last_layer = layer;
+                return;
+            }
+            if let Some((label, changes)) = self.queue.pop() {
+                match session.submit(&label, changes.clone()) {
+                    Ok(_) => self.inflight = Some((label, changes)),
+                    Err(refusal) => {
+                        log::warn!("photocraft collab: the edit {label:?} was not sent: {refusal}");
+                        self.state = LinkState::Unavailable(refusal.detail);
+                    }
+                }
+            }
+        }
+
+        fn poll_remote(&mut self) {
+            if !self.joined || !self.queue.is_empty() || self.inflight.is_some() {
+                return;
+            }
+            let Some(session) = &mut self.session else { return };
+            if session.is_idle() && Instant::now() >= self.next_poll {
+                if let Err(refusal) = session.sync() {
+                    log::warn!("photocraft collab: the poll was refused: {refusal}");
+                }
+                self.next_poll = Instant::now() + POLL;
+            }
+        }
+
+        /// Show the replica's document once every local edit it contains has been answered.
+        fn show(&mut self, engine: &mut Session) {
+            if !self.dirty || !self.queue.is_empty() || self.inflight.is_some() {
+                return;
+            }
+            let Some(session) = &self.session else { return };
+            if !session.is_idle() {
+                return;
+            }
+            let Some(st) = engine.active() else { return };
+            if Some(st.doc.id) != self.bound {
+                return;
+            }
+            self.dirty = false;
+            let doc = session.doc.clone();
+            let queue = Arc::clone(&self.queue);
+            queue.suppress_while(|| {
+                if let Err(error) = engine.edit("collab.remote", |current, _| {
+                    *current = doc.clone();
+                    Ok(())
+                }) {
+                    log::warn!("photocraft collab: could not show the delivered document: {error}");
+                }
+            });
+            if let Some(st) = engine.active_mut() {
+                let top = st.doc().top_layer();
+                if st.active_layer().is_none_or(|id| st.doc().layer(id).is_none()) {
+                    st.set_active_layer(top);
+                }
+            }
+        }
+
+        fn refused(&mut self, refusal: Refusal) {
+            match refusal.code {
+                RefusalCode::Stale => {
+                    if let Some(edit) = self.inflight.take() {
+                        self.queue.unpop(edit);
+                    }
+                    if let Some(session) = &mut self.session {
+                        let _ = session.sync();
+                    }
+                }
+                RefusalCode::Resync => {
+                    self.state = LinkState::ReloadRequired;
+                    self.joined = false;
+                    self.inflight = None;
+                }
+                RefusalCode::Offline => {
+                    self.state = LinkState::Reconnecting;
+                    self.inflight = None;
+                }
+                RefusalCode::ReadOnly => self.state = LinkState::Unavailable(i18n::t("A viewer cannot edit").to_owned()),
+                other => self.state = LinkState::Unavailable(format!("{other:?}: {}", refusal.detail)),
+            }
+        }
+    }
+
+    impl Drop for Lane {
+        fn drop(&mut self) {
+            self.queue.unbind();
+            self.link.close();
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "collab"))]
+pub use lane::Lane;
+
+#[cfg(test)]
+mod tests {
+    use super::{SessionQuery, decode, peer_of, stable_actor};
+
+    #[test]
+    fn an_embedded_page_needs_the_parent_host_a_room_and_an_author() {
+        assert!(SessionQuery::parse("?host=parent&room=demo&author=a@b.c").is_some());
+        assert!(SessionQuery::parse("?room=demo&author=a@b.c").is_none());
+        assert!(SessionQuery::parse("?host=parent&author=a@b.c").is_none());
+        assert!(SessionQuery::parse("?host=parent&room=demo").is_none());
+        assert!(SessionQuery::parse("?host=parent&room=../x&author=a").is_none());
+        assert!(SessionQuery::parse("?host=parent&room=&author=a").is_none());
+    }
+
+    #[test]
+    fn the_query_values_are_percent_decoded() {
+        let query = SessionQuery::parse("?host=parent&room=de%2Dmo&author=a%40b.c").expect("a session");
+        assert_eq!(query.room, "de-mo");
+        assert_eq!(query.author, "a@b.c");
+        assert_eq!(decode("a+b"), "a b");
+        assert_eq!(decode("bad%zz"), "bad%zz");
+    }
+
+    #[test]
+    fn the_peer_is_a_relay_safe_name_with_a_stable_suffix() {
+        let one = peer_of("a.b@example.test");
+        let two = peer_of("a-b@example.test");
+        assert!(one.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+        assert!(one.len() <= 64);
+        assert_ne!(one, two, "different authors keep different peers");
+        assert_eq!(one, peer_of("a.b@example.test"));
+        assert_eq!(stable_actor("a@b"), stable_actor("a@b"));
+        assert_ne!(stable_actor("a@b"), 0);
+    }
+
+    #[test]
+    fn the_relay_url_is_the_cabinet_endpoint_or_an_explicit_base() {
+        let query = SessionQuery::parse("?host=parent&room=demo&author=a@b.c").expect("a session");
+        let url = query.relay_url("https:", "office.test").expect("a url");
+        assert!(url.starts_with("wss://office.test/collab/demo/session?peer="), "{url}");
+        let local = query.relay_url("http:", "127.0.0.1:8000").expect("a url");
+        assert!(local.starts_with("ws://127.0.0.1:8000/collab/demo/session?peer="), "{local}");
+        assert_eq!(query.relay_url("https:", ""), None);
+
+        let explicit = SessionQuery::parse("?host=parent&room=demo&author=a&relay=ws://localhost:9000/session").expect("a session");
+        let url = explicit.relay_url("https:", "office.test").expect("a url");
+        assert_eq!(url, format!("ws://localhost:9000/session?peer={}", explicit.peer));
+
+        let templated = SessionQuery::parse("?host=parent&room=demo&author=a&relay=wss://relay.test/{room}?peer={peer}").expect("a session");
+        assert_eq!(templated.relay_url("https:", "office.test").expect("a url"), format!("wss://relay.test/demo?peer={}", templated.peer));
+
+        let refused = SessionQuery::parse("?host=parent&room=demo&author=a&relay=javascript:alert(1)").expect("a session");
+        let url = refused.relay_url("https:", "office.test").expect("the unsafe override is ignored");
+        assert!(url.starts_with("wss://office.test/collab/demo/session?peer="), "{url}");
+    }
+
+    #[test]
+    fn a_viewer_role_is_read_and_other_roles_edit() {
+        let viewer = SessionQuery::parse("?host=parent&room=demo&author=a&role=viewer").expect("a session");
+        assert!(viewer.viewer);
+        let editor = SessionQuery::parse("?host=parent&room=demo&author=a&role=editor").expect("a session");
+        assert!(!editor.viewer);
+        let default = SessionQuery::parse("?host=parent&room=demo&author=a").expect("a session");
+        assert!(!default.viewer);
+    }
+}

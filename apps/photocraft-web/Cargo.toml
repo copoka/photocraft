@@ -10,6 +10,9 @@ publish = false
 # Open HEIC/HEIF photos (the optional craft-heif crate). Not default so distributors choose
 # it; official builds (CI, packaging/, release) build with `--features heif`.
 heif = ["photocraft-codecs/heif"]
+# Live collaboration (RFC-0020): the `?host=parent&room=…&author=…` session lane. Off by
+# default, so a single-user build carries neither the adapter nor its wasm dependencies.
+collab = ["dep:photocraft-collab-adapter"]
 
 [lints]
 workspace = true
@@ -25,6 +28,8 @@ photocraft-codecs = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-ui-egui = { workspace = true }
 photocraft-raster = { workspace = true }
+# The live-session adapter, only with `--features collab`; its wasm half is target-gated there.
+photocraft-collab-adapter = { path = "../../crates/collab-adapter", optional = true }
 egui = { workspace = true }
 log = { workspace = true }
 serde_json = { workspace = true }
