@@ -46,3 +46,6 @@ web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlE
 [dev-dependencies]
 photocraft-paint = { workspace = true }
 craft-psd = { workspace = true }
+# The host-side undo/router test drives two real replicas; the adapter stays an optional
+# dependency of the page itself (feature `collab`).
+photocraft-collab-adapter = { path = "../../crates/collab-adapter" }

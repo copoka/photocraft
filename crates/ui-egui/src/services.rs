@@ -701,6 +701,10 @@ pub struct Services {
     /// every quit ends the process inside AppKit's terminate (`craft::quit`), after `on_exit`, so
     /// code after `eframe::run_native` never runs there.
     pub at_exit: Option<AtExitFn>,
+    /// A live-session segment for the existing status bar, written by the embedding shell (the
+    /// web page's collaboration lane: connection state, role and room size). `None` leaves the
+    /// bar exactly as a single-user build draws it.
+    pub session_status: Option<std::sync::Arc<std::sync::Mutex<Option<String>>>>,
 }
 
 impl Services {

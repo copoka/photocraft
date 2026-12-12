@@ -18,6 +18,8 @@ use crate::preset_bridge::{ActionRecovery, SaveWarning};
 
 type Inbox = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 type PlaceInbox = photocraft_ui_egui::PlaceInbox;
+/// The live-session segment the collaboration lane puts in the page's existing status bar.
+type SessionStatus = Arc<Mutex<Option<String>>>;
 
 /// Everything File › Open reads: PhotoCraft, Photoshop, OpenRaster, Krita and Affinity documents, flat images, and
 /// Photoshop brushes (.abr), gradients (.grd), layer styles (.asl) and swatches (.aco, .act, .ase), which go to the preset libraries.
@@ -108,7 +110,8 @@ pub fn start() {
                     let actions_revision = session.actions().list.revision();
                     preset_warnings.extend(warnings);
                     let drag = listen_drag(&pen_target);
-                    let mut services = services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag));
+                    let session_status: SessionStatus = Arc::default();
+                    let mut services = services(inbox.clone(), place_inbox.clone(), drag_pos_service(pen_target.clone(), drag), session_status.clone());
                     let mut initial = Some(load_initial_preferences(&presets, database.is_some() && !session.actions().list.actions().is_empty()));
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
@@ -144,6 +147,7 @@ pub fn start() {
                         ui_language: "",
                         actions_revision,
                         prefs_revision: None,
+                        session_status,
                         #[cfg(feature = "collab")]
                         collab,
                     }))
@@ -417,6 +421,8 @@ struct WebShell {
     prefs_revision: Option<u64>,
     /// The interface language whose served script font was last asked for.
     ui_language: &'static str,
+    /// The live-session segment of the existing status bar (shared with `Services`).
+    session_status: SessionStatus,
     /// The joined room, when `--features collab` and the query named one.
     #[cfg(feature = "collab")]
     collab: Option<crate::collab::Lane>,
@@ -490,10 +496,44 @@ impl WebShell {
         }
         served_fonts::install(&mut self.app, ctx, arrived);
     }
+
+    /// Take Ctrl/Cmd+Z (undo) and Ctrl/Cmd+Y or Shift+Ctrl/Cmd+Z (redo) away from the engine
+    /// while a room is joined, and step this author's per-user journal instead.
+    #[cfg(feature = "collab")]
+    fn route_history_keys(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let Some(lane) = self.collab.as_mut() else { return };
+        // Text fields (a layer name, a text layer) keep their own undo; the page's shortcuts
+        // must not steal typing.
+        if !lane.handles_history() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let mut commands = Vec::new();
+        raw_input.events.retain(|event| {
+            let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = event else { return true };
+            let Some(command) = crate::collab::history_command(*key, *modifiers) else { return true };
+            commands.push(command);
+            false
+        });
+        for command in commands {
+            lane.history(command);
+        }
+    }
+
+    /// Put the lane's state, role and room size into the page's existing status bar.
+    #[cfg(feature = "collab")]
+    fn publish_session_status(&self) {
+        if let Some(lane) = &self.collab {
+            *self.session_status.lock().unwrap_or_else(PoisonError::into_inner) = Some(lane.status_text());
+        }
+    }
 }
 
 impl eframe::App for WebShell {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // A joined room owns Ctrl/Cmd+Z and Ctrl/Cmd+Y: they step the author's adapter journal
+        // as a new operation, not the engine's global history. A text field keeps its own undo.
+        #[cfg(feature = "collab")]
+        self.route_history_keys(ctx, raw_input);
         // A tap reaches eframe as Pointer Events and Touch Events: keep one press per tap, or the
         // twin press closes the menu the first one opened (#2095).
         photocraft_ui_egui::touch_twins::drop_twins(ctx, raw_input);
@@ -551,12 +591,9 @@ impl eframe::App for WebShell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        // The room and who is in it, above the page like the preset warning: the page's own
-        // status bar belongs to the document, not the browser shell.
+        // The live session's state and role ride in the page's existing status bar.
         #[cfg(feature = "collab")]
-        if let Some(lane) = &self.collab {
-            lane.ui(ui);
-        }
+        self.publish_session_status();
         // Only while a change is unsaved. Storage the browser denies from the start (a
         // sandboxed iframe, blocked site data) loses nothing until the first change, and that
         // change brings the banner with the reason.
@@ -604,8 +641,9 @@ impl eframe::App for WebShell {
     }
 }
 
-fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egui::CursorPosFn) -> Services {
+fn services(inbox: Inbox, place_inbox: PlaceInbox, cursor_pos: photocraft_ui_egui::CursorPosFn, session_status: SessionStatus) -> Services {
     Services {
+        session_status: Some(session_status),
         import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
             photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
         })),
