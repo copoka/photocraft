@@ -2,6 +2,39 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.34 — 2026-12-12 — инкремент 14: host-bridge commit/committed и open/save; truth 2ffdc116f7
+
+- Truth `collab/integration` `2ffdc116f7` = `021a4f1d69` + инкремент 14
+  (`5b8141aa7f`) + merge `origin/main` `44f5906913` (6 коммитов). Merge без
+  конфликтов; `.github` не тронут, `Cargo.lock` + `craft-web-host`.
+- `BrowserSession::commit`: owner-replica кодирует документ, принятый join, тем
+  же `DocumentCodec` одним проходом (`CommittedDocument { version, bytes }`);
+  commit не двигает версию и журнал. `role=owner` — из query (`role=owner`);
+  редактор — `NotOwner`. Отказ кодека — `Unsupported` без `needs_reload`:
+  открытый файл остаётся открытым.
+- Host-bridge §6: `photocraft:commit` `{id?}` от кабинета,
+  `photocraft:committed` `{id?, version, bytes}` (base64 `.pcraft`) и
+  `photocraft:failed` `{id?, error}`. `CommandQueue` — из same-origin
+  `message` родителя; `Lane` коммитит, когда очередь правок пуста и replica
+  idle, — штрих, отправленный перед save, входит в файл.
+- Reference-кодек стал production: `photocraft_io::collab_codec::FormatCodec`
+  (из `crates/io/tests/it/collab_codec.rs`); io зависит от адаптера обычной
+  зависимостью. Open/save — на `craft::web_host`: `?host=parent` присылает
+  `open` через тот же inbox, что drop (`FileData`/`Blob`, лимит 512 МиБ), save
+  постится `Host::post_save`, без хоста — прежний download.
+- Тесты: адаптер 114 (98 it + 16 unit), web 44 (+5), io collab_codec 3/3;
+  clippy `-D warnings` (adapter/io/web), wasm32 `check -p photocraft-web` с
+  `--features collab` и без — чисто.
+- Гейт `agents` (`cargo xtask ci`, umask 022, `CRAFT_FONTS_DIR`/
+  `CRAFT_I18N_DIR`) на `5b8141aa7f`: lint-шаги зелёные; nextest 23238
+  собрано, 24 падения в файлах, побайтно равных `origin/main`:
+  `camera_raw_scope` (`/tmp` 97%, spilling paused), i18n/palette/file_open/
+  text-direction/display_names (craft-i18n и шрифты хоста), `mcp_wait`
+  (память). После merge дрейфа `2ffdc116f7` — fmt, те же тесты, clippy и
+  оба wasm32 check зелёные.
+- Push: ветка `collab/increment14-commit` и truth `2ffdc116f7` в форк;
+  #16984/#16985/#21782 не трогались.
+
 ## 5.33 — 2026-12-12 — инкремент 13: документный кодекс конверта; truth 021a4f1d69
 
 - Truth `collab/integration` `021a4f1d69` = `6493da9b86` + инкремент 13
@@ -883,16 +916,18 @@
 
 ## Next session
 
-Truth `collab/integration` `021a4f1d69` = `6493da9b86` + инкремент 13
-(`0dd72546d0`) + merge `origin/main` `b327628167` (100 коммитов); `.github` =
-`fork/main` побайтно. Гейт см. 5.33.
+Truth `collab/integration` `2ffdc116f7` = `021a4f1d69` + инкремент 14
+(`5b8141aa7f`) + merge `origin/main` `44f5906913` (6 коммитов); `.github` не
+тронут. Гейт см. 5.34.
 
-0. Host-bridge §6: `session-state`/`presence` сданы (5.32), документный кодекс
-   конверта — 5.33. Дальше — `photocraft:commit`/`committed` (commit делает
-   сервер, кабинет получает байты), затем `open`/`save`-половина на
-   `craft::web_host`; TLS и подпись идентичности — на стороне кабинета.
+0. Host-bridge §6 закрыт: `commit`/`committed` и `open`/`save` на
+   `craft::web_host` (5.34). Дальше — передавать commit-байты как transferred
+   `ArrayBuffer` через `craft-web-host` (без base64) и добавить серверный
+   commit (`CommitSink`) запросом по проводу, чтобы отставшая replica не была
+   источником файла; TLS и подпись идентичности — на стороне кабинета.
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
-   codec/seam общим; reference-кодек на `photocraft-format` (5.33) остаётся
-   источником для серверной реализации. Замеры §2 (5.22) не повторять.
+   codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34)
+   остаётся источником для серверной реализации. Замеры §2 (5.22) не
+   повторять.
 2. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка.

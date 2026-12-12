@@ -467,11 +467,37 @@
   3 collab_codec-кейса. `Cargo.lock` не менялся, `.github` не тронут.
 - Гейт — см. STATUS 5.33.
 
+## Четырнадцатый инкремент (2026-12-12, `collab/increment14-commit` `5b8141aa7f`)
+
+- `BrowserSession::commit` — owner-replica кодирует документ, который принял join,
+  тем же `DocumentCodec`, одним проходом (`CommittedDocument { version,
+  bytes }`); commit не двигает версию и журнал. Роль `owner` приходит из query
+  (`role=owner`); редактор получает `NotOwner`. Отказ кодека — `Unsupported`, и,
+  в отличие от join, `needs_reload` не ставится: файл остаётся открытым.
+- Host-bridge §6: `photocraft:commit` `{id?}` от кабинета, `photocraft:committed`
+  `{id?, version, bytes}` (base64 `.pcraft`) и `photocraft:failed` `{id?, error}`
+  на отказ. `CommandQueue` принимает команды из `message` same-origin родителя;
+  `Lane` ждёт, пока очередь локальных правок пуста и replica idle, чтобы коммит
+  содержал отправленный штрих. `role=owner` добавлен в `SessionQuery`.
+- Reference-кодек стал production: `photocraft_io::collab_codec::FormatCodec`
+  (был `crates/io/tests/it/collab_codec.rs`); `photocraft-io` зависит от
+  адаптера обычной зависимостью. `crates/io` collab_codec-кейсы используют его.
+- Open/save — на `craft::web_host`: хост-страница `?host=parent` присылает
+  `open`, байты идут в тот же inbox, что и drop (`FileData`/`Blob`, лимит
+  512 МиБ); save постится `Host::post_save`, а не скачивается. Без хоста
+  поведение single-user не меняется.
+- Тесты: адаптер 114 (98 it + 16 unit; +3 commit-it), web 44 (+5
+  command/committed/failed), io collab_codec 3/3. clippy `-D warnings`
+  (adapter, io, web), wasm32 `check -p photocraft-web` с `--features collab` и
+  без — чисто. `.github` не тронут; `Cargo.lock` + `craft-web-host`.
+- Гейт — см. STATUS 5.34; truth `2ffdc116f7` (+ merge `origin/main`
+  `44f5906913`).
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| `photocraft:commit`/`committed` в host-bridge §6 (коммит делает сервер) | приложение/кабинет |
+| commit-байты как transferred `ArrayBuffer` через `craft-web-host` (без base64) и серверный commit через `CommitSink` для отставшей replica | приложение/кабинет |
 | 100+ МП PSD round-trip после мержа; замеры `Patch`/`clone`/`compose`/digest сделаны (STATUS 5.22) | тесты/клиент |
 | Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 
