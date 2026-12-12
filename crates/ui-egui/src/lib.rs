@@ -817,6 +817,8 @@ mod alpha_channel_swatch_pair_tests;
 #[cfg(test)]
 mod artboard_add_mode_tests;
 #[cfg(test)]
+mod artboard_from_group_tool_tests;
+#[cfg(test)]
 mod artboards_to_files_background_tests;
 #[cfg(test)]
 mod background_eraser_tolerance_field_tests;
@@ -1028,6 +1030,8 @@ mod pixel_aspect_tests;
 mod edit_paste_no_document_tests;
 #[cfg(test)]
 mod paste_shortcut_copied_files_tests;
+#[cfg(test)]
+mod transform_clip_tests;
 #[cfg(test)]
 mod transform_controls_pointer_tests;
 #[cfg(test)]
