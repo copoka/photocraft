@@ -441,17 +441,44 @@
   `xtask wasm` 22 крейта + heif, `check --features collab` wasm32 ok, пример
   `PASS … head=2`. Форк-CI — 422 (пункт в очереди).
 
+## Тринадцатый инкремент (2026-12-12, `collab/increment13-codec` `0dd72546d0`)
+
+- `codec::DocumentCodec` — тот же host-контракт, что `CommitSink`/`SnapshotSink`:
+  адаптер объявляет `encode_document`/`decode_document` и
+  `encode_structure`/`decode_structure`, сервер реализует их там, где есть
+  `photocraft-format` (L3). `NoCodec` — по умолчанию: прежний
+  `WireError::Unsupported` для structural и join-from-document сохраняется,
+  половина изменения не применяется молча.
+- `WireChanges.structure` — по одному base64-payload на structural шаг;
+  `ServerMsg::Joined.document` — образ авторитетного документа. `WireSession`,
+  `RelayService`, `RelayHost` (`bind_with`) и `BrowserSession` (`with_codec`)
+  принимают кодек; без кодека join без версии отвергается до записи роли и
+  выдачи replica, как раньше.
+- Браузерный join, ответ которого несёт документ, принимает его как resync
+  (`core.adopt`), а не ставит `needs_reload`. Инкрементальный join с хвостом
+  не изменился.
+- Reference-кодек на `photocraft-format` — `crates/io/tests/it/collab_codec.rs`:
+  созданный слой с пикселями проходит `.pcraft` + wire и применяется тем же
+  изменением; join из документа через конверт даёт тот же документ у пира.
+  Кодек восстанавливает id слоёв после загрузки (`reserve_ids_through` ремапит
+  id, далёкие от процессного счётчика), иначе structural-дельта адресовала бы
+  другой слой; это требование к любой реализации, не только к тестовой.
+- Тесты: крейт 111 (95 it + 16 unit; +5 codec-it, +1 unit), `photocraft-io`
+  3 collab_codec-кейса. `Cargo.lock` не менялся, `.github` не тронут.
+- Гейт — см. STATUS 5.33.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| Документный кодекс для structural и join-from-document на конверте | контракты |
+| `photocraft:commit`/`committed` в host-bridge §6 (коммит делает сервер) | приложение/кабинет |
 | 100+ МП PSD round-trip после мержа; замеры `Patch`/`clone`/`compose`/digest сделаны (STATUS 5.22) | тесты/клиент |
 | Замена локального `seam` общим контрактом `craft-crdt`/`craft-libs` | контракты |
 
 ## Гейты
 
 - `cargo test -p photocraft-collab-adapter`
+- `cargo test -p photocraft-io --test it collab_codec`
 - `cargo clippy -p photocraft-collab-adapter --all-targets -- -D warnings`
 - `cargo xtask layers`
 - для затронутого движка (если понадобится) — `cargo test -p photocraft-engine`

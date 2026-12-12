@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.33 — 2026-12-12 — инкремент 13: документный кодекс конверта; truth 021a4f1d69
+
+- Truth `collab/integration` `021a4f1d69` = `6493da9b86` + инкремент 13
+  (`0dd72546d0`) + merge `origin/main` `b327628167` (100 коммитов). Merge без
+  конфликтов; `.github` = `fork/main` побайтно, `Cargo.lock` из main.
+- `codec::DocumentCodec` — host-контракт для двух payload, которые тайловый
+  конверт не несёт: structural шаг (`ChangeSet::structure`) и документ join.
+  `NoCodec` по умолчанию сохраняет `WireError::Unsupported`, поэтому половина
+  изменения не применяется молча; сервер реализует кодек там, где есть
+  `photocraft-format` (тот же split, что `CommitSink`/`SnapshotSink`).
+- Конверт: `WireChanges.structure` (base64 на шаг), `ServerMsg::Joined.document`;
+  `WireSession::with_codec`, `RelayService::with_codec`,
+  `RelayHost::bind_with`, `BrowserSession::with_codec`. Без кодека join без
+  версии отвергается до записи роли и выдачи replica. Браузерный join с
+  документом принимает его как resync, а не `needs_reload`.
+- Reference-кодек на `photocraft-format` — `crates/io/tests/it/collab_codec.rs`:
+  созданный слой проходит `.pcraft` + wire и применяется тем же изменением; join
+  из документа даёт тот же документ. Кодек восстанавливает id слоёв после
+  загрузки: `reserve_ids_through` ремапит id, далёкие от процессного счётчика.
+- Тесты: крейт 111 (95 it + 16 unit, +5 codec-it, +1 unit), `photocraft-io`
+  3 collab_codec; изолированно clippy `-D warnings` (adapter, io tests) и
+  wasm32 `check -p photocraft-web` с `--features collab` и без — чисто.
+- Гейт `agents` (`cargo xtask ci`, umask 022, `CRAFT_FONTS_DIR`/
+  `CRAFT_I18N_DIR`): lint-шаги зелёные; nextest **23214/23230**, 16 падений,
+  95 skipped — host/env в файлах, побайтно равных `origin/main` (i18n/palette/
+  file_open/text-direction/display_names, `mcp_wait`). Первый запуск — диск.
+  Изолированно: web 39/39, адаптер 111/111, io collab_codec 3/3.
+- Push truth в форк (`6493da9b86..021a4f1d69`) + ветка
+  `collab/increment13-codec`; read-back. #16984/#16985/#21782 не трогались.
+
 ## 5.32 — 2026-12-12 — инкремент 12: исходящая половина host-bridge; truth 6493da9b86
 
 - Truth `collab/integration` `6493da9b86` = `cfa8aed72a` + инкремент 11
@@ -853,20 +883,16 @@
 
 ## Next session
 
-Truth `collab/integration` `6493da9b86` = `cfa8aed72a` + инкременты 11
-(`8e89dfbc9f`) и 12 (`4248e5d6b2`) + merge `origin/main` `b4a31662e9`
-(11 коммитов); `.github` = `fork/main` побайтно, `Cargo.lock` не изменился.
-Гейт см. 5.32: lint зелёные, nextest 23126/23142 (падения — host/env в
-файлах, равных `origin/main`), web 39/39, wasm32 `check --features collab`.
+Truth `collab/integration` `021a4f1d69` = `6493da9b86` + инкремент 13
+(`0dd72546d0`) + merge `origin/main` `b327628167` (100 коммитов); `.github` =
+`fork/main` побайтно. Гейт см. 5.33.
 
-0. Документный кодекс на конверте: structural-дельта (`Create` везёт `Layer`)
-   и join из компактного журнала (`Document`) — нужен
-   `craft-crdt`/`craft-libs#160`.
+0. Host-bridge §6: `session-state`/`presence` сданы (5.32), документный кодекс
+   конверта — 5.33. Дальше — `photocraft:commit`/`committed` (commit делает
+   сервер, кабинет получает байты), затем `open`/`save`-половина на
+   `craft::web_host`; TLS и подпись идентичности — на стороне кабинета.
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
-   seam; замеры §2 (5.22) не повторять.
-2. Host-bridge §6: `session-state`/`presence` сданы (5.32). Дальше —
-   `photocraft:commit`/`committed` (commit делает сервер, кабинет получает
-   байты), `open`/`save`-половина на `craft::web_host`; TLS и подпись
-   идентичности — на стороне кабинета.
-3. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
+   codec/seam общим; reference-кодек на `photocraft-format` (5.33) остаётся
+   источником для серверной реализации. Замеры §2 (5.22) не повторять.
+2. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка.
