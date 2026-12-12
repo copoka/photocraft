@@ -18,15 +18,17 @@
 //! * [`native`] is the RFC 6455 client (`ws://`; the cabinet terminates TLS and passes the socket),
 //!   [`browser`] is the callback-fed data plane for wasm32.
 //!
-//! The payload is [`wire::ClientMsg`]/[`wire::ServerMsg`]; tile pixels stay zstd frames, and a
-//! structural delta or a join from a compacted document is refused with
-//! [`WireError::Unsupported`] until the shared document codec lands. That refusal is the honest
-//! boundary of this increment: a replica that cannot receive the whole change must not apply half
-//! of it.
+//! The payload is [`wire::ClientMsg`]/[`wire::ServerMsg`]; tile pixels stay zstd frames. A
+//! structural delta and a join from the relay's document travel through a host-supplied
+//! [`crate::codec::DocumentCodec`] ([`WireSession::with_codec`],
+//! [`RelayService::with_codec`]); without one they are refused with
+//! [`WireError::Unsupported`]. That refusal is the honest boundary: a replica that cannot receive
+//! the whole change must not apply half of it.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
+use crate::codec::{DocumentCodec, NoCodec};
 use crate::relay::{MockClient, MockRelay};
 use crate::seam::{Accepted, Delivery, Edit, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
 use crate::wire::{self, ClientMsg, ServerMsg, WireDelivery, WireEdit, WireError};
@@ -62,12 +64,24 @@ pub struct WireSession {
     wire: Box<dyn Wire>,
     next_id: u64,
     peers: Vec<Peer>,
+    codec: Box<dyn DocumentCodec>,
 }
 
 impl WireSession {
-    /// Put a session on an open wire.
+    /// Put a session on an open wire that carries tiles and fields only.
     pub fn new(wire: Box<dyn Wire>) -> WireSession {
-        WireSession { wire, next_id: 0, peers: Vec::new() }
+        WireSession { wire, next_id: 0, peers: Vec::new(), codec: Box::new(NoCodec) }
+    }
+
+    /// Put a session on an open wire and encode structural steps and join documents through
+    /// `codec`.
+    pub fn with_codec(wire: Box<dyn Wire>, codec: Box<dyn DocumentCodec>) -> WireSession {
+        WireSession { wire, next_id: 0, peers: Vec::new(), codec }
+    }
+
+    /// Install the host's document codec after construction.
+    pub fn set_codec(&mut self, codec: Box<dyn DocumentCodec>) {
+        self.codec = codec;
     }
 
     /// Give the wire back (the driver may reopen it on another socket).
@@ -111,13 +125,20 @@ impl Session for WireSession {
     fn join(&mut self, role: Role, since: Option<u64>) -> Result<Join, Refusal> {
         let id = self.next_id();
         match self.request(ClientMsg::Join { id, role, since })? {
-            ServerMsg::Joined { version, replica, replay, peers, .. } => {
+            ServerMsg::Joined { version, replica, replay, peers, document, .. } => {
                 let mut deliveries = Vec::with_capacity(replay.len());
                 for delivery in replay {
-                    deliveries.push(delivery.into_delivery().map_err(wire_refusal)?);
+                    deliveries.push(delivery.into_delivery_with(&mut *self.codec).map_err(wire_refusal)?);
                 }
+                let document = match document {
+                    Some(text) => {
+                        let bytes = wire::b64_decode(&text).map_err(wire_refusal)?;
+                        Some(self.codec.decode_document(&bytes).map_err(|detail| wire_refusal(WireError::Codec(detail)))?)
+                    }
+                    None => None,
+                };
                 self.peers = peers.clone();
-                Ok(Join { version, replica, document: None, replay: deliveries, peers })
+                Ok(Join { version, replica, document, replay: deliveries, peers })
             }
             other => Err(unexpected(other, "join")),
         }
@@ -125,7 +146,7 @@ impl Session for WireSession {
 
     fn submit(&mut self, edit: Edit, base: u64) -> Result<Accepted, Refusal> {
         let id = self.next_id();
-        let edit = WireEdit::from_edit(&edit).map_err(wire_refusal)?;
+        let edit = WireEdit::from_edit_with(&edit, &mut *self.codec).map_err(wire_refusal)?;
         match self.request(ClientMsg::Submit { id, base, edit })? {
             ServerMsg::Accepted { version, .. } => Ok(Accepted { version }),
             other => Err(unexpected(other, "accepted")),
@@ -138,7 +159,7 @@ impl Session for WireSession {
             ServerMsg::Deliveries { deliveries, .. } => {
                 let mut out = Vec::with_capacity(deliveries.len());
                 for delivery in deliveries {
-                    out.push(delivery.into_delivery().map_err(wire_refusal)?);
+                    out.push(delivery.into_delivery_with(&mut *self.codec).map_err(wire_refusal)?);
                 }
                 Ok(out)
             }
@@ -184,6 +205,7 @@ fn unexpected(answer: ServerMsg, expected: &str) -> Refusal {
 pub fn wire_refusal(error: WireError) -> Refusal {
     let code = match &error {
         WireError::Unsupported(_) => RefusalCode::Unsupported,
+        WireError::Codec(_) => RefusalCode::Unsupported,
         WireError::Io(_) | WireError::Closed | WireError::WouldBlock => RefusalCode::Offline,
         WireError::TooLarge { .. } => RefusalCode::Unsupported,
         WireError::Json(_) | WireError::Base64 | WireError::Frame(_) | WireError::Protocol(_) => RefusalCode::BadRequest,
@@ -282,15 +304,22 @@ impl std::fmt::Debug for Loopback {
 pub struct RelayService {
     peer: String,
     client: MockClient,
+    codec: Box<dyn DocumentCodec>,
     closed: bool,
 }
 
 impl RelayService {
-    /// Serve `peer` against `relay`.
+    /// Serve `peer` against `relay`, carrying tiles and fields only.
     pub fn new(relay: MockRelay, peer: impl Into<String>) -> RelayService {
+        Self::with_codec(relay, peer, Box::new(NoCodec))
+    }
+
+    /// Serve `peer` against `relay`, encoding structural steps and join documents through
+    /// `codec`.
+    pub fn with_codec(relay: MockRelay, peer: impl Into<String>, codec: Box<dyn DocumentCodec>) -> RelayService {
         let peer = peer.into();
         let client = relay.connect(&peer);
-        RelayService { peer, client, closed: false }
+        RelayService { peer, client, codec, closed: false }
     }
 
     /// Answer one client frame; `None` means the connection is finished.
@@ -310,7 +339,7 @@ impl RelayService {
             }
         };
         let id = msg.id();
-        let answer = match handle(&mut self.client, msg) {
+        let answer = match handle(&mut self.client, msg, &mut *self.codec) {
             Ok(answer) => answer,
             Err(refusal) => ServerMsg::refused(id, refusal),
         };
@@ -348,17 +377,20 @@ impl RelayService {
     }
 }
 
-fn handle(client: &mut MockClient, msg: ClientMsg) -> Result<ServerMsg, Refusal> {
+fn handle(client: &mut MockClient, msg: ClientMsg, codec: &mut dyn DocumentCodec) -> Result<ServerMsg, Refusal> {
     match msg {
         ClientMsg::Join { id, role, since } => {
-            let Some(_version) = since else {
+            // A join without a version asks for the relay's document. Refuse it before joining so
+            // the refusal does not burn a replica number or record a role for a peer that cannot
+            // receive the answer.
+            if since.is_none() && !codec.carries_documents() {
                 return Err(wire_refusal(wire::document_on_wire()));
-            };
+            }
             let join = client.join(role, since)?;
-            wire::joined(id, join).map_err(wire_refusal)
+            wire::joined_with(id, join, codec).map_err(wire_refusal)
         }
         ClientMsg::Submit { id, base, edit } => {
-            let edit = edit.into_edit().map_err(wire_refusal)?;
+            let edit = edit.into_edit_with(codec).map_err(wire_refusal)?;
             let accepted = client.submit(edit, base)?;
             Ok(wire::accepted(id, accepted))
         }
@@ -366,7 +398,7 @@ fn handle(client: &mut MockClient, msg: ClientMsg) -> Result<ServerMsg, Refusal>
             let deliveries = client.receive(since)?;
             let mut wire_deliveries = Vec::with_capacity(deliveries.len());
             for delivery in &deliveries {
-                wire_deliveries.push(WireDelivery::from_delivery(delivery).map_err(wire_refusal)?);
+                wire_deliveries.push(WireDelivery::from_delivery_with(delivery, codec).map_err(wire_refusal)?);
             }
             Ok(ServerMsg::Deliveries { id, deliveries: wire_deliveries })
         }

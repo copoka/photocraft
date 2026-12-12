@@ -16,10 +16,10 @@
 //!   moves back if the relay refused it. After a close that may have flushed the request, the
 //!   step is not silently restored — the caller must rejoin and sync, because the relay may have
 //!   sequenced the undo (see [`crate::ws::browser`] on the two close cases).
-//! * An incremental join is the only join this transport carries. A relay that answers with a
-//!   document, or refuses with [`RefusalCode::Resync`](crate::seam::RefusalCode::Resync), cannot
-//!   be served here: the app reopens the file and builds a fresh session. That refusal is the
-//!   same boundary the wire states.
+//! * An incremental join is the fast path. A relay that answers with its document is adopted when
+//!   a [`DocumentCodec`] is installed ([`BrowserSession::with_codec`]); without one the answer
+//!   is refused and the app reopens the file, the same boundary the wire states. A
+//!   [`RefusalCode::Resync`](crate::seam::RefusalCode::Resync) still asks the caller to rebuild.
 //!
 //! The driver is not `Session`: a synchronous trait method has to answer with a document change
 //! in hand, and there is no thread to wait on in wasm32. Instead every call that would block in
@@ -28,6 +28,7 @@
 
 use photocraft_doc::{Document, LayerId};
 
+use crate::codec::{DocumentCodec, NoCodec};
 use crate::delta::ChangeSet;
 use crate::presence::PresenceEntry;
 use crate::seam::{Edit, Intent, Peer, Presence, Refusal, RefusalCode, Role};
@@ -75,6 +76,7 @@ pub struct BrowserSession {
     pub doc: Document,
     core: SessionCore,
     client: BrowserClient,
+    codec: Box<dyn DocumentCodec>,
     flight: Flight,
     /// The frame loop handed the request in flight to the JS side; a close may have crossed it.
     handed: bool,
@@ -102,12 +104,28 @@ impl BrowserSession {
             doc,
             core: SessionCore::new(peer.to_owned(), actor, role, 0, since, undo_steps),
             client,
+            codec: Box::new(NoCodec),
             flight: Flight::Joining { record: false },
             handed: false,
             needs_reload: false,
         };
         session.client.send(Request::Join { role, since: Some(since) })?;
         Ok(session)
+    }
+
+    /// Install the host's document codec before the join answer is stepped.
+    ///
+    /// A codec carries structural steps and a join from the relay's document. Call it between
+    /// [`Self::join_from`] and the first [`Self::step`]; a join answer that carries a document is
+    /// adopted as the authoritative state instead of asking the caller to reload the file.
+    pub fn with_codec(mut self, codec: Box<dyn DocumentCodec>) -> BrowserSession {
+        self.codec = codec;
+        self
+    }
+
+    /// Install the host's document codec in place.
+    pub fn set_codec(&mut self, codec: Box<dyn DocumentCodec>) {
+        self.codec = codec;
     }
 
     /// What this peer is called in the session.
@@ -190,7 +208,7 @@ impl BrowserSession {
             return Ok(None);
         }
         let edit = Edit::new(label, changes);
-        let wire = WireEdit::from_edit(&edit).map_err(wire_refusal)?;
+        let wire = WireEdit::from_edit_with(&edit, &mut *self.codec).map_err(wire_refusal)?;
         let id = self.client.send(Request::Submit { base: self.version(), edit: wire })?;
         self.handed = false;
         self.flight = Flight::Submitting { restore: None };
@@ -269,16 +287,32 @@ impl BrowserSession {
             }
         };
         match answer {
-            ServerMsg::Joined { version, replica, replay, .. } => {
+            ServerMsg::Joined { version, replica, replay, document, .. } => {
                 let Flight::Joining { record } = self.flight else {
                     let refusal = self.unexpected("join");
                     return Err(refusal);
                 };
                 let mut deliveries = Vec::with_capacity(replay.len());
                 for delivery in replay {
-                    deliveries.push(delivery.into_delivery().map_err(wire_refusal)?);
+                    deliveries.push(delivery.into_delivery_with(&mut *self.codec).map_err(wire_refusal)?);
                 }
                 let replayed = deliveries.len();
+                // A join from the relay's document is authoritative at `version`; adopting it
+                // here is the resync path, not a reason to reopen the file.
+                if let Some(text) = document {
+                    let bytes = crate::wire::b64_decode(&text).map_err(wire_refusal)?;
+                    match self.codec.decode_document(&bytes) {
+                        Ok(doc) => {
+                            self.doc = doc;
+                            self.core.adopt(replica, version);
+                        }
+                        Err(detail) => {
+                            self.needs_reload = true;
+                            self.flight = Flight::Idle;
+                            return Err(wire_refusal(crate::wire::WireError::Codec(detail)));
+                        }
+                    }
+                }
                 if let Err(refusal) = self.core.apply(&mut self.doc, &deliveries, record).and_then(|()| self.core.ensure_current(version)) {
                     self.needs_reload = true;
                     self.flight = Flight::Idle;
@@ -387,7 +421,7 @@ impl BrowserSession {
 
     fn send_intent(&mut self, edit: Edit, intent: Intent) -> Result<Option<u64>, Refusal> {
         let restore = Some(intent);
-        let wire = WireEdit::from_edit(&edit).map_err(wire_refusal)?;
+        let wire = WireEdit::from_edit_with(&edit, &mut *self.codec).map_err(wire_refusal)?;
         let id = match self.client.send(Request::Submit { base: self.version(), edit: wire }) {
             Ok(id) => id,
             Err(refusal) => {

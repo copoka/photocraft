@@ -68,10 +68,10 @@
 //! [`ws::browser`] is the wasm32 data plane the app's `web-sys` callbacks feed, and
 //! [`ws::browser::BrowserClient`] is the request/answer automaton over it; the browser cannot
 //! block, so [`ws::browser_session::BrowserSession`] drives the same transport-free replica core
-//! from a frame loop instead of through the synchronous seam. A
-//! structural delta or a join from a compacted relay still needs the shared document codec and is
-//! refused rather than half-applied; [`panel::ParticipantsPanel`] is the participants view over
-//! presence.
+//! from a frame loop instead of through the synchronous seam. A structural delta and a join from
+//! a compacted relay travel through [`codec::DocumentCodec`], which the host implements where
+//! `photocraft-format` lives; without one the wire refuses both rather than applying half a
+//! change. [`panel::ParticipantsPanel`] is the participants view over presence.
 //!
 //! ## The tile frame
 //!
@@ -100,6 +100,7 @@
 //! and layer fields; a future increment for any of those needs its own seam rather than widening
 //! `edit_with`.
 
+pub mod codec;
 pub mod commit;
 pub mod delta;
 pub mod frame;
@@ -117,6 +118,7 @@ pub mod undo;
 pub mod wire;
 pub mod ws;
 
+pub use codec::{DocumentCodec, NoCodec};
 pub use commit::{CommitReceipt, CommitSink, FailingSink};
 pub use delta::{
     ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, diff, fingerprint, image_fingerprint, tile_fingerprint, tile_image,

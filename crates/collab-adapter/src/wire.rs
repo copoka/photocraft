@@ -14,18 +14,20 @@
 //! * The wire decodes no more than [`MAX_WIRE_TEXT`] before parsing, so a declared length cannot
 //!   make the receiver allocate without bound.
 //!
-//! Two surfaces are deliberately **not on this wire yet**: a structural delta carries a whole
+//! Two surfaces need a document encoder: a structural delta carries a whole
 //! [`photocraft_doc::Layer`] (a `Create`), and a join from a compacted relay carries a
-//! [`photocraft_doc::Document`]. Both need the shared document codec (`craft-crdt`, the `format`
-//! layer in a deployment), so [`WireChanges::from_change_set`] refuses a structural delta with
-//! [`WireError::Unsupported`] and the join asks for an incremental tail (`since = Some`). The
-//! document half is unchanged when the shared codec lands: only these two encodings are added.
+//! [`photocraft_doc::Document`]. The wire declares the seam ([`crate::codec::DocumentCodec`]) and
+//! base64-wraps whatever bytes the host's encoder produces. A wire built with [`NoCodec`] — the
+//! default of [`crate::ws::WireSession`] and [`crate::ws::RelayService`] — refuses both with
+//! [`WireError::Unsupported`] instead of dropping half a change. [`WireChanges::from_change_set`]
+//! and [`joined`] keep that default boundary; the `_with` variants take the host's codec.
 //!
 //! The types are public so the server and the browser glue in the layers above can name the
 //! message they forward; they never see a [`ChangeSet`] assembled by somebody else.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::codec::{DocumentCodec, NoCodec};
 use crate::delta::{ChangeSet, SurfaceAddr};
 use crate::frame;
 use crate::presence::PresenceEntry;
@@ -50,8 +52,10 @@ pub enum WireError {
     Base64,
     /// A tile frame did not decode (the [`crate::frame`] codec refused it).
     Frame(String),
-    /// The value needs a codec this wire does not carry yet.
+    /// The value needs a codec this wire does not carry.
     Unsupported(String),
+    /// The host's document codec refused an encode or a decode.
+    Codec(String),
     /// The socket failed.
     Io(String),
     /// The peer spoke something this endpoint does not understand.
@@ -70,6 +74,7 @@ impl std::fmt::Display for WireError {
             Self::Base64 => write!(f, "malformed base64 tile frame"),
             Self::Frame(detail) => write!(f, "tile frame refused: {detail}"),
             Self::Unsupported(detail) => write!(f, "this wire does not carry: {detail}"),
+            Self::Codec(detail) => write!(f, "document codec: {detail}"),
             Self::Io(detail) => write!(f, "socket I/O: {detail}"),
             Self::Protocol(detail) => write!(f, "protocol: {detail}"),
             Self::WouldBlock => write!(f, "no frame arrived yet"),
@@ -89,14 +94,27 @@ pub struct WireEdit {
 }
 
 impl WireEdit {
-    /// Encode an engine edit. Fails on a structural delta, which needs the shared document codec.
+    /// Encode an engine edit without a document codec. Fails on a structural delta.
     pub fn from_edit(edit: &Edit) -> Result<WireEdit, WireError> {
         Ok(WireEdit { label: edit.label.clone(), intent: edit.intent, changes: WireChanges::from_change_set(&edit.changes)? })
     }
 
-    /// Rebuild the seam's edit.
+    /// Encode an engine edit, including structural steps through `codec`.
+    pub fn from_edit_with(edit: &Edit, codec: &mut dyn DocumentCodec) -> Result<WireEdit, WireError> {
+        Ok(WireEdit { label: edit.label.clone(), intent: edit.intent, changes: WireChanges::from_change_set_with(&edit.changes, codec)? })
+    }
+
+    /// Rebuild the seam's edit without a document codec. A structural step is refused.
     pub fn into_edit(self) -> Result<Edit, WireError> {
-        Ok(Edit { label: self.label, intent: self.intent, changes: self.changes.into_change_set()? })
+        if !self.changes.structure.is_empty() {
+            return Err(WireError::Unsupported("structural deltas need a document codec".to_owned()));
+        }
+        self.into_edit_with(&mut NoCodec)
+    }
+
+    /// Rebuild the seam's edit, decoding structural steps through `codec`.
+    pub fn into_edit_with(self, codec: &mut dyn DocumentCodec) -> Result<Edit, WireError> {
+        Ok(Edit { label: self.label, intent: self.intent, changes: self.changes.into_change_set_with(codec)? })
     }
 }
 
@@ -108,36 +126,69 @@ pub struct WireChanges {
     /// Surfaces whose format or default changed (still refused by `apply`; carried for the day it
     /// is not).
     pub resets: Vec<SurfaceAddr>,
+    /// One base64 [`crate::codec::DocumentCodec`] payload per structural step.
+    #[serde(default)]
+    pub structure: Vec<String>,
     /// Layer fields and sibling order.
     pub properties: Vec<PropertyDelta>,
 }
 
 impl WireChanges {
-    /// Turn an engine change set into the wire form.
+    /// Turn an engine change set into the wire form without a document codec.
     ///
     /// A structural delta is refused rather than dropped: applying a set with its structure
     /// silently missing would make the replicas diverge.
     pub fn from_change_set(set: &ChangeSet) -> Result<WireChanges, WireError> {
         if !set.structure.is_empty() {
-            return Err(WireError::Unsupported("structural deltas need the shared document codec".to_owned()));
+            return Err(WireError::Unsupported("structural deltas need a document codec".to_owned()));
         }
-        let frames = frame::encode_batch(&set.tiles, frame::DEFAULT_FRAME_LIMIT).map_err(frame_error)?;
-        Ok(WireChanges { tiles: frames.iter().map(|frame| b64_encode(frame)).collect(), resets: set.resets.clone(), properties: set.properties.clone() })
+        Self::from_change_set_with(set, &mut NoCodec)
     }
 
-    /// Rebuild the engine change set. Structural deltas are empty by construction.
+    /// Turn an engine change set into the wire form, encoding structural steps through `codec`.
+    ///
+    /// A codec that refuses one step refuses the whole set before any tile is written.
+    pub fn from_change_set_with(set: &ChangeSet, codec: &mut dyn DocumentCodec) -> Result<WireChanges, WireError> {
+        let mut structure = Vec::with_capacity(set.structure.len());
+        for delta in &set.structure {
+            let bytes = codec.encode_structure(delta).map_err(WireError::Codec)?;
+            structure.push(b64_encode(&bytes));
+        }
+        let frames = frame::encode_batch(&set.tiles, frame::DEFAULT_FRAME_LIMIT).map_err(frame_error)?;
+        Ok(WireChanges {
+            tiles: frames.iter().map(|frame| b64_encode(frame)).collect(),
+            resets: set.resets.clone(),
+            structure,
+            properties: set.properties.clone(),
+        })
+    }
+
+    /// Rebuild the engine change set without a document codec. A structural step is refused.
     pub fn into_change_set(self) -> Result<ChangeSet, WireError> {
+        if !self.structure.is_empty() {
+            return Err(WireError::Unsupported("structural deltas need a document codec".to_owned()));
+        }
+        self.into_change_set_with(&mut NoCodec)
+    }
+
+    /// Rebuild the engine change set, decoding structural steps through `codec`.
+    pub fn into_change_set_with(self, codec: &mut dyn DocumentCodec) -> Result<ChangeSet, WireError> {
         let mut tiles = Vec::new();
         for text in &self.tiles {
             let bytes = b64_decode(text)?;
             tiles.extend(frame::decode(&bytes, frame::DEFAULT_DECODED_LIMIT).map_err(frame_error)?);
         }
-        Ok(ChangeSet { tiles, resets: self.resets, structure: Vec::new(), properties: self.properties })
+        let mut structure = Vec::with_capacity(self.structure.len());
+        for text in &self.structure {
+            let bytes = b64_decode(text)?;
+            structure.push(codec.decode_structure(&bytes).map_err(WireError::Codec)?);
+        }
+        Ok(ChangeSet { tiles, resets: self.resets, structure, properties: self.properties })
     }
 
     /// Whether the payload changes nothing.
     pub fn is_empty(&self) -> bool {
-        self.tiles.is_empty() && self.resets.is_empty() && self.properties.is_empty()
+        self.tiles.is_empty() && self.resets.is_empty() && self.structure.is_empty() && self.properties.is_empty()
     }
 }
 
@@ -150,14 +201,24 @@ pub struct WireDelivery {
 }
 
 impl WireDelivery {
-    /// Encode a delivery the relay sequenced.
+    /// Encode a delivery the relay sequenced without a document codec.
     pub fn from_delivery(delivery: &Delivery) -> Result<WireDelivery, WireError> {
-        Ok(WireDelivery { version: delivery.version, author: delivery.author.clone(), edit: WireEdit::from_edit(&delivery.edit)? })
+        Self::from_delivery_with(delivery, &mut NoCodec)
     }
 
-    /// Rebuild the seam's delivery.
+    /// Encode a delivery the relay sequenced, through `codec`.
+    pub fn from_delivery_with(delivery: &Delivery, codec: &mut dyn DocumentCodec) -> Result<WireDelivery, WireError> {
+        Ok(WireDelivery { version: delivery.version, author: delivery.author.clone(), edit: WireEdit::from_edit_with(&delivery.edit, codec)? })
+    }
+
+    /// Rebuild the seam's delivery without a document codec.
     pub fn into_delivery(self) -> Result<Delivery, WireError> {
-        Ok(Delivery { version: self.version, author: self.author, edit: self.edit.into_edit()? })
+        self.into_delivery_with(&mut NoCodec)
+    }
+
+    /// Rebuild the seam's delivery, decoding structural steps through `codec`.
+    pub fn into_delivery_with(self, codec: &mut dyn DocumentCodec) -> Result<Delivery, WireError> {
+        Ok(Delivery { version: self.version, author: self.author, edit: self.edit.into_edit_with(codec)? })
     }
 }
 
@@ -189,13 +250,41 @@ impl ClientMsg {
 /// The relay's answer. The same `id` the request carried.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
-    Joined { id: u64, version: u64, replica: u8, replay: Vec<WireDelivery>, peers: Vec<Peer> },
-    Accepted { id: u64, version: u64 },
-    Deliveries { id: u64, deliveries: Vec<WireDelivery> },
-    PresenceFeed { id: u64, entries: Vec<PresenceEntry> },
-    Peers { id: u64, peers: Vec<Peer> },
-    Ok { id: u64 },
-    Refused { id: u64, code: RefusalCode, detail: String },
+    Joined {
+        id: u64,
+        version: u64,
+        replica: u8,
+        replay: Vec<WireDelivery>,
+        peers: Vec<Peer>,
+        /// Base64 document image from [`crate::codec::DocumentCodec`]; `None` on an incremental
+        /// join that carries only the tail.
+        #[serde(default)]
+        document: Option<String>,
+    },
+    Accepted {
+        id: u64,
+        version: u64,
+    },
+    Deliveries {
+        id: u64,
+        deliveries: Vec<WireDelivery>,
+    },
+    PresenceFeed {
+        id: u64,
+        entries: Vec<PresenceEntry>,
+    },
+    Peers {
+        id: u64,
+        peers: Vec<Peer>,
+    },
+    Ok {
+        id: u64,
+    },
+    Refused {
+        id: u64,
+        code: RefusalCode,
+        detail: String,
+    },
 }
 
 impl ServerMsg {
@@ -243,23 +332,37 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, WireError> {
     serde_json::from_slice(bytes).map_err(|error| WireError::Json(error.to_string()))
 }
 
-/// The server's answer to a join the wire cannot carry: it has no document encoding yet.
+/// The server's answer to a join the wire cannot carry: it has no document encoding.
 pub fn document_on_wire() -> WireError {
-    WireError::Unsupported("a join from the relay's document needs the shared document codec; join with since = Some(version)".to_owned())
+    WireError::Unsupported("a join from the relay's document needs a document codec; join with since = Some(version)".to_owned())
 }
 
-/// Build the wire's join answer from the seam's.
+/// Build the wire's join answer without a document codec.
 ///
 /// The relay's document is deliberately not copied: this wire only serves an incremental tail.
 pub fn joined(id: u64, join: Join) -> Result<ServerMsg, WireError> {
     if join.document.is_some() {
         return Err(document_on_wire());
     }
+    joined_with(id, join, &mut NoCodec)
+}
+
+/// Build the wire's join answer, encoding the relay's document through `codec`.
+///
+/// A join with a document carries no replay by the relay's contract (the document is the state at
+/// `version`); a codec that refuses the document refuses the answer, and the relay's join already
+/// succeeded, so a caller that wants to keep a refusal side-effect free asks
+/// [`DocumentCodec::carries_documents`] first.
+pub fn joined_with(id: u64, join: Join, codec: &mut dyn DocumentCodec) -> Result<ServerMsg, WireError> {
+    let document = match &join.document {
+        Some(doc) => Some(b64_encode(&codec.encode_document(doc).map_err(WireError::Codec)?)),
+        None => None,
+    };
     let mut replay = Vec::with_capacity(join.replay.len());
     for delivery in &join.replay {
-        replay.push(WireDelivery::from_delivery(delivery)?);
+        replay.push(WireDelivery::from_delivery_with(delivery, codec)?);
     }
-    Ok(ServerMsg::Joined { id, version: join.version, replica: join.replica, replay, peers: join.peers })
+    Ok(ServerMsg::Joined { id, version: join.version, replica: join.replica, replay, peers: join.peers, document })
 }
 
 /// Build the wire's answer to a submission.

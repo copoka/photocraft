@@ -2,6 +2,7 @@
 //! the live-session seam.
 
 mod browser;
+mod codec;
 mod frame;
 mod host;
 mod live;

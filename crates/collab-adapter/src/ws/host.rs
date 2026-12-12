@@ -31,6 +31,7 @@ use std::thread::JoinHandle;
 
 use super::RelayService;
 use super::native::TcpWebSocket;
+use crate::codec::{DocumentCodec, NoCodec};
 use crate::relay::MockRelay;
 use crate::wire::WireError;
 
@@ -44,14 +45,25 @@ pub struct RelayHost {
 
 impl RelayHost {
     /// Bind `addr` (`"127.0.0.1:0"` for an ephemeral port) and start accepting.
+    ///
+    /// The host carries tiles and fields only; [`Self::bind_with`] installs a document codec for
+    /// structural steps and joins from the relay's document.
     pub fn bind(relay: MockRelay, addr: &str) -> Result<RelayHost, WireError> {
+        Self::bind_with(relay, addr, Arc::new(|| Box::new(NoCodec)))
+    }
+
+    /// Bind `addr` and start accepting, giving every connection its own codec from `codec`.
+    ///
+    /// The factory is called once per accepted socket because a [`DocumentCodec`] may keep
+    /// scratch state; the codec runs on that connection's thread.
+    pub fn bind_with(relay: MockRelay, addr: &str, codec: Arc<dyn Fn() -> Box<dyn DocumentCodec> + Send + Sync>) -> Result<RelayHost, WireError> {
         let listener = TcpListener::bind(addr).map_err(|error| WireError::Io(error.to_string()))?;
         let addr = listener.local_addr().map_err(|error| WireError::Io(error.to_string()))?;
         let stop = Arc::new(AtomicBool::new(false));
         let live = Arc::new(AtomicUsize::new(0));
         let thread_stop = Arc::clone(&stop);
         let thread_live = Arc::clone(&live);
-        let accept = std::thread::spawn(move || accept_loop(listener, relay, thread_stop, thread_live));
+        let accept = std::thread::spawn(move || accept_loop(listener, relay, codec, thread_stop, thread_live));
         Ok(RelayHost { addr, stop, live, accept: Some(accept) })
     }
 
@@ -96,7 +108,13 @@ impl std::fmt::Debug for RelayHost {
     }
 }
 
-fn accept_loop(listener: TcpListener, relay: MockRelay, stop: Arc<AtomicBool>, live: Arc<AtomicUsize>) {
+fn accept_loop(
+    listener: TcpListener,
+    relay: MockRelay,
+    codec: Arc<dyn Fn() -> Box<dyn DocumentCodec> + Send + Sync>,
+    stop: Arc<AtomicBool>,
+    live: Arc<AtomicUsize>,
+) {
     for incoming in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
             break;
@@ -110,10 +128,11 @@ fn accept_loop(listener: TcpListener, relay: MockRelay, stop: Arc<AtomicBool>, l
             continue;
         };
         let relay = relay.clone();
+        let codec = codec();
         let live = Arc::clone(&live);
         std::thread::spawn(move || {
             live.fetch_add(1, Ordering::SeqCst);
-            RelayService::new(relay, peer).serve(Box::new(socket));
+            RelayService::with_codec(relay, peer, codec).serve(Box::new(socket));
             live.fetch_sub(1, Ordering::SeqCst);
         });
     }
