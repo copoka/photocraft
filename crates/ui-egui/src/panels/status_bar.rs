@@ -126,8 +126,16 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let item = chrome_ui::status_item(&app.ui.chrome);
     let document = app.session.active().map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom);
-    let message =
-        (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
+    // The shell's live-session segment (connection state and role) joins the document's own
+    // status message; a single-user build has no slot and keeps today's bar.
+    let mut status = app.ui.status.clone();
+    if let Some(extra) = app.services.session_status.as_ref().and_then(|slot| slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()) {
+        if !status.is_empty() {
+            status.push_str(" · ");
+        }
+        status.push_str(&extra);
+    }
+    let message = (!status.is_empty()).then(|| StatusMessage::new(status).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
     let render_path = chrome_ui::render_path_label(app)
         .map(|(label, tip, command)| StatusMessage::new(label).tone(Tone::Warn).command(CommandRef::new(command)).tooltip(tip));
     let redraw = crate::background_redraw::progress(app);

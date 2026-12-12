@@ -26,6 +26,11 @@ mod diagnostics;
 #[cfg(any(test, all(target_arch = "wasm32", feature = "collab")))]
 mod collab;
 
+/// The outgoing half of the cabinet host bridge: `photocraft:session-state` and
+/// `photocraft:presence` to the parent window (INTEGRATION.md §6).
+#[cfg(any(test, all(target_arch = "wasm32", feature = "collab")))]
+mod host_bridge;
+
 #[cfg(any(target_arch = "wasm32", test))]
 mod preset_bridge;
 

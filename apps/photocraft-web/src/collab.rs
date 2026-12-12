@@ -3,9 +3,10 @@
 //!
 //! The cabinet embeds the page as `?host=parent&room=<room>&author=<email>`. The room names the
 //! relay, the author is the identity the cabinet authenticated; the relay URL is the cabinet's
-//! own `wss://` endpoint unless `relay=` (or `ws=`) names one, which keeps local development and
-//! the conformance example on a plain `ws://` host. The token never travels in the URL
-//! (ADR-0008); TLS is terminated by the cabinet.
+//! own `wss://` endpoint unless `wsUrl=` (or `relay=`/`ws=`) names one, which keeps local
+//! development and the conformance example on a plain `ws://` host. Host-bridge §6 also supplies
+//! `session` (`sessionId`), which rides in the socket URL, and `token`, which never travels in
+//! the URL or a log (ADR-0008): the cabinet terminates TLS and checks identity.
 //!
 //! A build without the feature refuses the parameters instead of half-enabling collaboration:
 //! the query parser is compiled for tests on the host too, but the lane, its dependency and its
@@ -15,25 +16,47 @@
 //! document, the engine keeps showing it, and an edit that came from the engine is diffed by the
 //! observer and submitted. Deliveries are applied only once the local queue is empty, so an
 //! unsent local edit is never overwritten by a remote one; the relay's answer for the queued
-//! operation follows and carries both. This is the wiring increment: undo stays the engine's
-//! local history on the writing side, and the adapter's per-user undo journal is not yet on a
-//! keyboard shortcut (see `docs/collab/adapters.md`).
+//! operation follows and carries both. Ctrl/Cmd+Z and Ctrl/Cmd+Y are taken from the engine and
+//! step this author's per-user journal (`BrowserSession::undo`/`redo`) as new operations; the
+//! lane's state, role and room size go into the page's existing status bar.
 
 /// The collaboration parameters of the page's query string.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// `Debug` is written by hand below: the host-bridge's `token` must never reach a log line.
+#[derive(Clone, PartialEq, Eq)]
 pub struct SessionQuery {
     /// The relay's room name; URL-safe so it can be a path segment.
     pub room: String,
+    /// The cabinet's session id (`session`/`sessionId`), when the host-bridge supplied one.
+    pub session: Option<String>,
+    /// The host-bridge token. It authenticates the cabinet's session, so it is never logged and
+    /// never put in a socket URL; the cabinet terminates TLS and checks identity.
+    pub token: Option<String>,
     /// The author as the cabinet named it (an email, usually): shown, not sent.
     pub author: String,
     /// The peer id the relay's host accepts: ASCII letters, digits, `-`, `_`, at most 64 bytes.
     pub peer: String,
     /// A stable actor id for this author's undo log, derived from the author string.
     pub actor: u64,
-    /// An explicit relay base URL (`ws://`/`wss://`), for local development and conformance.
+    /// An explicit relay base URL (`ws://`/`wss://`, `wsUrl`), for the cabinet and conformance.
     pub relay: Option<String>,
     /// A viewer reads and shows presence; anything else edits.
     pub viewer: bool,
+}
+
+impl std::fmt::Debug for SessionQuery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionQuery")
+            .field("room", &self.room)
+            .field("session", &self.session)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("author", &self.author)
+            .field("peer", &self.peer)
+            .field("actor", &self.actor)
+            .field("relay", &self.relay)
+            .field("viewer", &self.viewer)
+            .finish()
+    }
 }
 
 impl SessionQuery {
@@ -44,6 +67,8 @@ impl SessionQuery {
     pub fn parse(query: &str) -> Option<SessionQuery> {
         let mut host = None;
         let mut room = None;
+        let mut session = None;
+        let mut token = None;
         let mut author = None;
         let mut relay = None;
         let mut role = None;
@@ -53,8 +78,12 @@ impl SessionQuery {
             match name {
                 "host" => host = Some(value),
                 "room" => room = Some(value),
+                // Host-bridge §6: `session`/`sessionId` names the cabinet's session; `wsUrl`
+                // is its relay (falling back to the cabinet's `/collab/<room>/session`).
+                "session" | "sessionId" | "session_id" => session = Some(value),
+                "token" => token = Some(value),
                 "author" => author = Some(value),
-                "relay" | "ws" => relay = Some(value),
+                "wsUrl" | "ws_url" | "wsurl" | "relay" | "ws" => relay = Some(value),
                 "role" => role = Some(value),
                 _ => {}
             }
@@ -62,39 +91,76 @@ impl SessionQuery {
         if host.as_deref() != Some("parent") {
             return None;
         }
-        let room = room.filter(|room| valid_room(room))?;
+        // A cabinet page may name only the session; the room is the same id then.
+        let room = match room {
+            Some(room) if valid_room(&room) => Some(room),
+            Some(_) => None,
+            None => session.as_deref().filter(|session| valid_room(session)).map(str::to_owned),
+        }?;
+        let session = session.filter(|session| valid_session(session));
+        let token = token.filter(|token| !token.trim().is_empty());
         let author = author.filter(|author| !author.trim().is_empty())?;
         let relay = relay.filter(|relay| relay.starts_with("ws://") || relay.starts_with("wss://"));
         let peer = peer_of(&author);
-        Some(SessionQuery { room, author: author.clone(), peer, actor: stable_actor(&author), relay, viewer: role.as_deref() == Some("viewer") })
+        Some(SessionQuery {
+            room,
+            session,
+            token,
+            author: author.clone(),
+            peer,
+            actor: stable_actor(&author),
+            relay,
+            viewer: role.as_deref() == Some("viewer"),
+        })
     }
 
     /// The WebSocket URL this page dials.
     ///
-    /// An explicit `relay=` is used as the base and gets the peer appended when it names none.
-    /// Otherwise the cabinet's endpoint is `wss://<page host>/collab/<room>/session?peer=…`
-    /// (`ws://` on a plain-HTTP development page).
+    /// The cabinet's `wsUrl` (or an explicit `relay=`/`ws=`) is used as the base and gets the
+    /// peer appended when it names none. Otherwise the cabinet's endpoint is
+    /// `wss://<page host>/collab/<room>/session?peer=…` (`ws://` on a plain-HTTP development
+    /// page). A host-bridge `session` rides along as `session=`; the `token` never does
+    /// (ADR-0008): the cabinet terminates TLS and checks identity.
     pub fn relay_url(&self, page_scheme: &str, page_host: &str) -> Option<String> {
         if page_host.is_empty() {
             return None;
         }
         if let Some(base) = &self.relay {
             let mut url = base.replace("{room}", &self.room).replace("{peer}", &self.peer);
-            if !url.contains("peer=") {
-                url.push(if url.contains('?') { '&' } else { '?' });
-                url.push_str("peer=");
-                url.push_str(&self.peer);
+            append_query(&mut url, "peer", &self.peer);
+            if let Some(session) = &self.session {
+                append_query(&mut url, "session", session);
             }
             return Some(url);
         }
         let scheme = if page_scheme == "https:" || page_scheme == "wss:" { "wss" } else { "ws" };
-        Some(format!("{scheme}://{page_host}/collab/{}/session?peer={}", self.room, self.peer))
+        let mut url = format!("{scheme}://{page_host}/collab/{}/session?peer={}", self.room, self.peer);
+        if let Some(session) = &self.session {
+            append_query(&mut url, "session", session);
+        }
+        Some(url)
     }
+}
+
+/// Append `name=value` unless the URL already names it.
+fn append_query(url: &mut String, name: &str, value: &str) {
+    if url.contains(&format!("{name}=")) {
+        return;
+    }
+    url.push(if url.contains('?') { '&' } else { '?' });
+    url.push_str(name);
+    url.push('=');
+    url.push_str(value);
 }
 
 /// The room must be one URL path segment, so a query cannot redirect the socket.
 fn valid_room(room: &str) -> bool {
     !room.is_empty() && room.len() <= 128 && room.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// A cabinet session id: one query value, never a URL path, so it may also carry `:` and `~`.
+fn valid_session(session: &str) -> bool {
+    !session.is_empty() && session.len() <= 256 && session.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'~'))
 }
 
 /// Decode `%XX` (and `+` as a space) in a query value. Malformed escapes stay as they are.
@@ -162,6 +228,28 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// The per-user history command a key press asks for in a joined room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryCommand {
+    /// Edit › Undo as the keyboard spells it: Ctrl/Cmd+Z.
+    Undo,
+    /// Edit › Redo: Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z.
+    Redo,
+}
+
+/// Map the standard undo/redo keys. `None` leaves the event for the engine and for text fields.
+pub fn history_command(key: egui::Key, modifiers: egui::Modifiers) -> Option<HistoryCommand> {
+    if !modifiers.command || modifiers.alt {
+        return None;
+    }
+    match key {
+        egui::Key::Z if modifiers.shift => Some(HistoryCommand::Redo),
+        egui::Key::Z => Some(HistoryCommand::Undo),
+        egui::Key::Y if !modifiers.shift => Some(HistoryCommand::Redo),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // The frame-loop lane (wasm32 with `--features collab`).
 
@@ -181,7 +269,8 @@ mod lane {
         diff,
     };
 
-    use super::SessionQuery;
+    use super::{HistoryCommand, SessionQuery};
+    use crate::host_bridge::{Bridge, ParentSink, Peer, SessionState};
 
     /// What the lane tells the page about its connection.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -306,12 +395,23 @@ mod lane {
         reconnect_pending: bool,
         /// A step's authoritative document changed and should be shown once the queue drains.
         dirty: bool,
+        /// The cabinet's outgoing half: `session-state` and `presence` to the embedding page.
+        bridge: Bridge<ParentSink>,
     }
 
     /// A reconnect budget per page load; beyond it the page reports the error and stops dialling.
     const MAX_RECONNECTS: u8 = 3;
     /// How often a joined replica asks for remote deliveries when it has nothing to send.
     const POLL: Duration = Duration::from_millis(250);
+
+    /// The contract's spelling of a relay role.
+    fn role_name(role: Role) -> &'static str {
+        match role {
+            Role::Owner => "owner",
+            Role::Editor => "editor",
+            Role::Viewer => "viewer",
+        }
+    }
 
     impl Lane {
         /// Dial the relay and register the engine observer. The join itself waits for the socket's
@@ -339,41 +439,70 @@ mod lane {
                 reconnects: 0,
                 reconnect_pending: false,
                 dirty: false,
+                bridge: Bridge::hosted(ParentSink::detect()),
             })
         }
 
+        /// The existing status bar's live-session segment: state, role and the room's size.
         pub fn status_text(&self) -> String {
+            let role = match self.role() {
+                Role::Owner => i18n::t("Owner"),
+                Role::Editor => i18n::t("Editor"),
+                Role::Viewer => i18n::t("Viewer"),
+            };
             match &self.state {
                 LinkState::Live => {
                     let count = self.panel.len().to_string();
-                    i18n::fmt(i18n::t("Live, {count} in the room"), &[("count", &count)])
+                    let live = i18n::fmt(i18n::t("Live, {count} in the room"), &[("count", &count)]);
+                    format!("{} · {live} · {role}", i18n::t("Collaboration"))
                 }
-                other => format!("{} · {}", i18n::t("Collaboration"), i18n::t(other.label())),
+                other => format!("{} · {} · {role}", i18n::t("Collaboration"), i18n::t(other.label())),
             }
         }
 
-        /// Draw the collaboration bar into the page's existing top strip.
-        pub fn ui(&self, ui: &mut egui::Ui) {
-            egui::Panel::top("browser_collab").show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(self.status_text());
-                    let rows = self.panel.rows();
-                    if rows.is_empty() {
-                        ui.separator();
-                        ui.label(i18n::fmt(i18n::t("Room {room}"), &[("room", &self.query.room)]));
+        /// The relay's role for this peer once joined, the query's role before that.
+        fn role(&self) -> Role {
+            self.session.as_ref().map(BrowserSession::role).unwrap_or(if self.query.viewer { Role::Viewer } else { Role::Editor })
+        }
+
+        /// Whether the undo keys belong to this lane: a page that joined a room routes them to the
+        /// adapter's per-user history instead of the engine's global one.
+        pub fn handles_history(&self) -> bool {
+            self.session.is_some()
+        }
+
+        /// Step this author's own history as a new operation. The relay applies the inverse; the
+        /// engine sees the authoritative document through the same delivery path as any remote edit.
+        pub fn history(&mut self, command: HistoryCommand) {
+            if !self.joined || !self.queue.is_empty() || self.inflight.is_some() {
+                return;
+            }
+            let result = {
+                let Some(session) = &mut self.session else { return };
+                if !session.is_idle() || !session.role().may_edit() {
+                    return;
+                }
+                let (can, result) = match command {
+                    HistoryCommand::Undo => (session.can_undo(), session.undo()),
+                    HistoryCommand::Redo => (session.can_redo(), session.redo()),
+                };
+                if !can {
+                    return;
+                }
+                result
+            };
+            match result {
+                Ok(_) => {}
+                // An empty stack is not a reason to stop the session, and a conflict is the
+                // adapter's per-user refusal: report it and let the next sync settle the replica.
+                Err(refusal) if matches!(refusal.code, RefusalCode::Conflict | RefusalCode::BadRequest) => {
+                    log::info!("photocraft collab: {command:?} refused: {refusal}");
+                    if let Some(session) = &mut self.session {
+                        let _ = session.sync();
                     }
-                    for row in rows {
-                        ui.separator();
-                        let role = match row.role {
-                            Role::Owner => i18n::t("Owner"),
-                            Role::Editor => i18n::t("Editor"),
-                            Role::Viewer => i18n::t("Viewer"),
-                        };
-                        let name = if row.is_self { format!("{} ({role})", self.query.author) } else { format!("{} ({role})", row.peer) };
-                        ui.label(name);
-                    }
-                });
-            });
+                }
+                Err(refusal) => self.refused(refusal),
+            }
         }
 
         /// One frame loop pass: socket callbacks to the replica, its frames to the socket, then the
@@ -390,6 +519,7 @@ mod lane {
             self.submit(engine);
             self.poll_remote();
             self.show(engine);
+            self.report_host();
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
@@ -619,6 +749,35 @@ mod lane {
             }
         }
 
+        /// Tell the cabinet's iframe how the lane is doing: `session-state` when the status or the
+        /// reason changes (a publication refusal that ends the lane included), and `presence`
+        /// when the room's people change. Both are deduplicated by the bridge, so reporting on
+        /// every frame loop pass is cheap; without `?host=parent` the bridge has no sink.
+        fn report_host(&mut self) {
+            let participants = self.peers();
+            let state = match &self.state {
+                LinkState::WaitingForDocument | LinkState::Connecting | LinkState::Joining | LinkState::Reconnecting => {
+                    SessionState::connecting(participants.clone())
+                }
+                LinkState::Live => SessionState::online(participants.clone()),
+                LinkState::ReloadRequired => SessionState::error(i18n::t("Reopen the file to rejoin"), participants.clone()),
+                LinkState::Unavailable(reason) => SessionState::error(reason.clone(), participants.clone()),
+            };
+            self.bridge.state(state);
+            self.bridge.presence(&participants);
+        }
+
+        /// The room as the cabinet lists it: the panel's rows with their relay roles, and this
+        /// page's own peer when the relay's handoff has not named it yet.
+        fn peers(&self) -> Vec<Peer> {
+            let mut peers: Vec<Peer> =
+                self.panel.rows().into_iter().map(|row| Peer { peer: row.peer, role: role_name(row.role).to_owned(), is_self: row.is_self }).collect();
+            if !peers.iter().any(|peer| peer.is_self) {
+                peers.push(Peer { peer: self.query.peer.clone(), role: role_name(self.role()).to_owned(), is_self: true });
+            }
+            peers
+        }
+
         fn refused(&mut self, refusal: Refusal) {
             match refusal.code {
                 RefusalCode::Stale => {
@@ -657,7 +816,7 @@ pub use lane::Lane;
 
 #[cfg(test)]
 mod tests {
-    use super::{SessionQuery, decode, peer_of, stable_actor};
+    use super::{HistoryCommand, SessionQuery, decode, history_command, peer_of, stable_actor};
 
     #[test]
     fn an_embedded_page_needs_the_parent_host_a_room_and_an_author() {
@@ -719,5 +878,85 @@ mod tests {
         assert!(!editor.viewer);
         let default = SessionQuery::parse("?host=parent&room=demo&author=a").expect("a session");
         assert!(!default.viewer);
+    }
+
+    #[test]
+    fn host_bridge_reads_session_wsurl_and_token_without_leaking_the_token() {
+        let query = SessionQuery::parse("?host=parent&session=s-42&wsUrl=wss%3A%2F%2Frelay.test%2Fs&token=sekret&author=a%40b.c").expect("a session");
+        assert_eq!(query.room, "s-42", "a session names the room when the query has none");
+        assert_eq!(query.session.as_deref(), Some("s-42"));
+        assert_eq!(query.token.as_deref(), Some("sekret"));
+        let url = query.relay_url("https:", "office.test").expect("a url");
+        assert_eq!(url, format!("wss://relay.test/s?peer={}&session=s-42", query.peer));
+        assert!(!url.contains("sekret"), "the token never enters the socket URL");
+
+        // The cabinet's own endpoint gets the session too; `sessionId` and `ws_url` are accepted.
+        let cabinet = SessionQuery::parse("?host=parent&sessionId=cab-7&author=a").expect("a session");
+        let url = cabinet.relay_url("https:", "office.test").expect("a url");
+        assert!(url.starts_with("wss://office.test/collab/cab-7/session?peer="), "{url}");
+        assert!(url.ends_with("&session=cab-7"), "{url}");
+
+        let secret = SessionQuery::parse("?host=parent&room=demo&author=a&token=very-secret").expect("a session");
+        assert!(!format!("{secret:?}").contains("very-secret"), "debug output redacts the token");
+    }
+
+    #[test]
+    fn the_undo_keys_are_command_z_and_command_y_or_shift_command_z() {
+        let command = egui::Modifiers { command: true, ..Default::default() };
+        assert_eq!(history_command(egui::Key::Z, command), Some(HistoryCommand::Undo));
+        assert_eq!(history_command(egui::Key::Y, command), Some(HistoryCommand::Redo));
+        let shift = egui::Modifiers { command: true, shift: true, ..Default::default() };
+        assert_eq!(history_command(egui::Key::Z, shift), Some(HistoryCommand::Redo));
+        assert_eq!(history_command(egui::Key::Z, egui::Modifiers::default()), None, "a bare Z types");
+        assert_eq!(history_command(egui::Key::A, command), None);
+    }
+
+    /// The keyboard contract over two real replicas: an undo pressed by one author steps that
+    /// author's journal only, and redo puts the step back, leaving the other author's field alone.
+    #[test]
+    fn undo_from_one_author_leaves_the_other_authors_change_in_place() {
+        use photocraft_collab_adapter::{Actor, DocSession, MockRelay, Role, diff};
+        use photocraft_doc::{ColorMode, Document, Layer, SampleType, Size};
+
+        fn base() -> Document {
+            let mut doc = Document::new("history", Size::new(600, 600), ColorMode::Rgb, SampleType::U8);
+            doc.layers.push(Layer::raster("Paint", doc.pixel_format()));
+            doc
+        }
+        fn attach(relay: &MockRelay, peer: &str, actor: u64, role: Role) -> DocSession {
+            DocSession::attach(peer, Actor(actor), role, 200, Box::new(relay.connect(peer))).expect("the relay accepts the join")
+        }
+
+        let relay = MockRelay::new(base());
+        let mut alice = attach(&relay, "alice", 1, Role::Owner);
+        let mut bob = attach(&relay, "bob", 2, Role::Editor);
+        let layer = alice.doc.layers[0].id;
+
+        let mut renamed = alice.doc.clone();
+        renamed.layers[0].name = "Alice".into();
+        alice.submit("layer.rename", diff(&alice.doc, &renamed).expect("readable")).expect("alice renames");
+        bob.sync().expect("bob sees the rename");
+
+        let mut faded = bob.doc.clone();
+        faded.layers[0].opacity = 0.5;
+        bob.submit("layer.opacity", diff(&bob.doc, &faded).expect("readable")).expect("bob fades");
+        alice.sync().expect("alice sees the fade");
+
+        let command = egui::Modifiers { command: true, ..Default::default() };
+        assert_eq!(history_command(egui::Key::Z, command), Some(HistoryCommand::Undo));
+        bob.undo().expect("bob undoes his own step");
+        alice.sync().expect("alice sees the inverse");
+        assert_eq!(alice.doc.layer(layer).expect("a layer").name, "Alice", "bob's undo leaves alice's rename");
+        assert_eq!(alice.doc.layer(layer).expect("a layer").opacity, 1.0, "bob's fade is gone");
+
+        assert_eq!(history_command(egui::Key::Y, command), Some(HistoryCommand::Redo));
+        bob.redo().expect("bob redoes his step");
+        alice.sync().expect("alice sees the redo");
+        assert_eq!(alice.doc.layer(layer).expect("a layer").opacity, 0.5);
+
+        alice.undo().expect("alice undoes her own step");
+        bob.sync().expect("bob sees alice's undo");
+        assert_eq!(bob.doc.layer(layer).expect("a layer").name, "Paint", "alice's rename is gone");
+        assert_eq!(bob.doc.layer(layer).expect("a layer").opacity, 0.5, "bob's fade stays");
     }
 }
