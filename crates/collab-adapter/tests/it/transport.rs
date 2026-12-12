@@ -187,3 +187,62 @@ fn the_browser_socket_is_a_queue_not_a_pretence() {
     assert_eq!(socket.recv(), Err(WireError::Closed));
     assert!(socket.poll_outgoing().is_none());
 }
+
+/// The relay's commit sink serialises the document the relay sequenced, and the wire carries only
+/// the receipt: an owner whose replica is behind commits the authoritative state, not its own.
+#[test]
+fn a_server_commit_is_the_relays_document_and_the_wire_carries_a_receipt() {
+    use std::sync::{Arc, Mutex};
+
+    use photocraft_collab_adapter::{CommitReceipt, CommitSink};
+
+    struct Seen(Arc<Mutex<Option<(u64, Document)>>>);
+
+    impl CommitSink for Seen {
+        fn commit(&mut self, doc: &Document, version: u64) -> Result<CommitReceipt, String> {
+            *self.0.lock().map_err(|_| "the test sink was poisoned".to_owned())? = Some((version, doc.clone()));
+            Ok(CommitReceipt { version, bytes: 7 })
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(None));
+    let relay = MockRelay::with_commit(base(), Box::new(Seen(Arc::clone(&seen))));
+    let (client_a, server_a) = Loopback::pair();
+    let (client_b, server_b) = Loopback::pair();
+    let thread_a = RelayService::new(relay.clone(), "alice").spawn(Box::new(server_a));
+    let thread_b = RelayService::new(relay.clone(), "bob").spawn(Box::new(server_b));
+
+    let mut alice = WireSession::new(Box::new(client_a));
+    let mut bob = WireSession::new(Box::new(client_b));
+    alice.join(Role::Owner, Some(0)).expect("alice joins");
+    bob.join(Role::Editor, Some(0)).expect("bob joins");
+    let doc = relay.document().expect("the relay holds a document");
+    let layer = doc.layers[0].id;
+    bob.submit(Edit::new("paint.stroke", stroke(&doc, layer, 100, 100, GREEN)), 0).expect("bob paints");
+
+    let receipt = alice.commit().expect("the relay commits its own document");
+    assert_eq!(receipt, photocraft_collab_adapter::CommitReceipt { version: 1, bytes: 7 });
+    let (version, committed) = seen.lock().expect("the sink").clone().expect("the sink ran");
+    assert_eq!(version, 1);
+    assert_eq!(pixel(&committed, layer, 100, 100), [0, 255, 0, 255], "the file has bob's pixel, not alice's stale copy");
+    assert_eq!(relay.head(), 1, "a commit is not an operation");
+    assert_eq!(relay.journal_len(), 1, "a commit does not change the journal");
+
+    drop((alice, bob));
+    let _ = (thread_a.join(), thread_b.join());
+}
+
+/// A relay with no sink answers the commit request, rather than silently sending the owner's
+/// replica as if it were authoritative.
+#[test]
+fn a_server_commit_without_a_sink_is_refused() {
+    let relay = MockRelay::new(base());
+    let (client, server) = Loopback::pair();
+    let thread = RelayService::new(relay, "alice").spawn(Box::new(server));
+    let mut alice = WireSession::new(Box::new(client));
+    alice.join(Role::Owner, Some(0)).expect("alice joins");
+    let refusal = alice.commit().expect_err("there is no sink");
+    assert_eq!(refusal.code, RefusalCode::Unsupported);
+    drop(alice);
+    let _ = thread.join();
+}

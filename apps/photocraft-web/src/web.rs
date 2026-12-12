@@ -131,7 +131,10 @@ pub fn start() {
                     services.load_prefs = Some(Box::new(move || initial.take().unwrap_or_else(stored_preferences)));
                     let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
                     #[cfg(feature = "collab")]
-                    let collab = start_collab(&q, &mut app.session);
+                    let collab_save: Option<Box<dyn crate::host_bridge::SaveSink>> =
+                        host.as_ref().map(|host| Box::new(crate::host_bridge::HostSave::new(host.clone())) as Box<dyn crate::host_bridge::SaveSink>);
+                    #[cfg(feature = "collab")]
+                    let collab = start_collab(&q, &mut app.session, collab_save);
                     if !preset_warnings.is_empty() {
                         photocraft_ui_egui::notices::post(
                             &mut app,
@@ -331,7 +334,7 @@ fn query() -> String {
 /// a session. A page without those parameters stays single-user; a refused socket is logged and
 /// leaves the page usable (the status bar says so once the lane exists).
 #[cfg(feature = "collab")]
-fn start_collab(query: &str, engine: &mut photocraft_engine::Session) -> Option<crate::collab::Lane> {
+fn start_collab(query: &str, engine: &mut photocraft_engine::Session, save: Option<Box<dyn crate::host_bridge::SaveSink>>) -> Option<crate::collab::Lane> {
     let parsed = crate::collab::SessionQuery::parse(query)?;
     let (scheme, host) = web_sys::window()
         .map(|w| {
@@ -344,7 +347,7 @@ fn start_collab(query: &str, engine: &mut photocraft_engine::Session) -> Option<
         return None;
     };
     log::info!("photocraft-web: joining room {:?} as {:?} at {relay}", parsed.room, parsed.peer);
-    match crate::collab::Lane::start(parsed, relay, engine) {
+    match crate::collab::Lane::start(parsed, relay, engine, save) {
         Ok(lane) => Some(lane),
         Err(error) => {
             log::error!("photocraft-web: collaboration did not start: {error}");

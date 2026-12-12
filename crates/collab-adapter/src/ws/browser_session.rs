@@ -50,6 +50,9 @@ pub enum BrowserEvent {
     Synced { applied: usize, version: u64 },
     /// Presence changed; `changed` is 0 when the feed repeated what the board held.
     Presence { changed: usize },
+    /// The relay committed its authoritative document: the version it held and the size the
+    /// sink wrote. The bytes are on the server; the owner's replica sent none.
+    Committed { version: u64, bytes: u64 },
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +72,8 @@ enum Flight {
     Publishing,
     /// A presence feed is in flight.
     ReadingPresence,
+    /// A server commit is in flight; its receipt (or a refusal) decides what the cabinet gets.
+    Committing,
 }
 
 /// A joined replica driven by the browser's frame loop.
@@ -250,10 +255,11 @@ impl BrowserSession {
     /// Serialise the document this replica holds for the cabinet's commit (TASK §7: "on the
     /// server/at the owner").
     ///
-    /// The owner's replica is the authoritative document after the join adopted it and every
-    /// delivery was applied, so the host codec writes it to `.pcraft` in one pass, without a
-    /// request and without a second copy on the wire. The commit does not move the version and
-    /// does not touch the journal.
+    /// This is the owner-side fallback, used when the relay has no commit sink of its own
+    /// ([`Self::request_commit`] answered `Unsupported`). The owner's replica is the authoritative
+    /// document after the join adopted it and every delivery was applied, so the host codec writes
+    /// it to `.pcraft` in one pass. The commit does not move the version and does not touch the
+    /// journal.
     ///
     /// A codec that cannot encode the document is [`RefusalCode::Unsupported`] and changes
     /// nothing else: unlike a join that needs a document the wire cannot carry, a refused commit
@@ -261,11 +267,33 @@ impl BrowserSession {
     /// and the open file stays open.
     pub fn commit(&mut self) -> Result<CommittedDocument, Refusal> {
         self.require_idle()?;
-        if !self.role().may_commit() {
-            return Err(Refusal::new(RefusalCode::NotOwner, "only the owner commits the document for the cabinet"));
-        }
+        self.require_owner()?;
         let bytes = self.codec.encode_document(&self.doc).map_err(|detail| Refusal::new(RefusalCode::Unsupported, detail))?;
         Ok(CommittedDocument { version: self.version(), bytes })
+    }
+
+    /// Ask the relay to commit its authoritative document through its sink.
+    ///
+    /// This is the path that does not depend on the owner's replica being up to date: a replica
+    /// that missed a delivery still asks the server, which serialises the document it sequenced.
+    /// The request sends no document and the answer carries no bytes; [`Self::step`] reports
+    /// [`BrowserEvent::Committed`] with the receipt, or the relay's [`RefusalCode::Unsupported`]
+    /// when it has no sink, and the caller falls back to [`Self::commit`]. A viewer or an editor
+    /// is refused before the request is encoded, and the relay refuses it again.
+    pub fn request_commit(&mut self) -> Result<u64, Refusal> {
+        self.require_idle()?;
+        self.require_owner()?;
+        let id = self.client.send(Request::Commit)?;
+        self.handed = false;
+        self.flight = Flight::Committing;
+        Ok(id)
+    }
+
+    fn require_owner(&self) -> Result<(), Refusal> {
+        if self.role().may_commit() {
+            return Ok(());
+        }
+        Err(Refusal::new(RefusalCode::NotOwner, "only the owner commits the document for the cabinet"))
     }
 
     /// Tell the session where this peer is working. Allowed to a viewer, never journalled.
@@ -377,6 +405,13 @@ impl BrowserSession {
                 let changed = self.core.merge_presence(entries);
                 self.flight = Flight::Idle;
                 Ok(Some(BrowserEvent::Presence { changed }))
+            }
+            ServerMsg::Committed { version, bytes, .. } => {
+                if !matches!(self.flight, Flight::Committing) {
+                    return Err(self.unexpected("committed"));
+                }
+                self.flight = Flight::Idle;
+                Ok(Some(BrowserEvent::Committed { version, bytes }))
             }
             ServerMsg::Ok { .. } => {
                 if !matches!(self.flight, Flight::Publishing) {

@@ -22,12 +22,20 @@
 //! [`WireError::Unsupported`] instead of dropping half a change. [`WireChanges::from_change_set`]
 //! and [`joined`] keep that default boundary; the `_with` variants take the host's codec.
 //!
+//! A commit is the one request whose whole answer is a receipt: the relay serialises its own
+//! authoritative document through the [`crate::commit::CommitSink`] it was opened with, so no
+//! document bytes travel. [`ClientMsg::Commit`] carries only the correlation id and
+//! [`ServerMsg::Committed`] carries the version and the size the sink wrote. A relay without a
+//! sink answers [`WireError::Unsupported`]-shaped [`ServerMsg::Refused`], which the owner's
+//! replica turns into its local codec path.
+//!
 //! The types are public so the server and the browser glue in the layers above can name the
 //! message they forward; they never see a [`ChangeSet`] assembled by somebody else.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::codec::{DocumentCodec, NoCodec};
+use crate::commit::CommitReceipt;
 use crate::delta::{ChangeSet, SurfaceAddr};
 use crate::frame;
 use crate::presence::PresenceEntry;
@@ -225,12 +233,35 @@ impl WireDelivery {
 /// A request from a client to the relay. `id` correlates the answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    Join { id: u64, role: Role, since: Option<u64> },
-    Submit { id: u64, base: u64, edit: WireEdit },
-    Receive { id: u64, since: u64 },
-    PublishPresence { id: u64, at: Option<Presence> },
-    PresenceSince { id: u64, since: u64 },
-    Peers { id: u64 },
+    Join {
+        id: u64,
+        role: Role,
+        since: Option<u64>,
+    },
+    Submit {
+        id: u64,
+        base: u64,
+        edit: WireEdit,
+    },
+    Receive {
+        id: u64,
+        since: u64,
+    },
+    PublishPresence {
+        id: u64,
+        at: Option<Presence>,
+    },
+    PresenceSince {
+        id: u64,
+        since: u64,
+    },
+    Peers {
+        id: u64,
+    },
+    /// Ask the relay to serialise its authoritative document through its commit sink.
+    Commit {
+        id: u64,
+    },
 }
 
 impl ClientMsg {
@@ -242,7 +273,8 @@ impl ClientMsg {
             | Self::Receive { id, .. }
             | Self::PublishPresence { id, .. }
             | Self::PresenceSince { id, .. }
-            | Self::Peers { id } => *id,
+            | Self::Peers { id }
+            | Self::Commit { id } => *id,
         }
     }
 }
@@ -277,6 +309,13 @@ pub enum ServerMsg {
         id: u64,
         peers: Vec<Peer>,
     },
+    /// The relay committed its authoritative document: the version it held and the size the
+    /// sink wrote. The bytes stay on the server; only the receipt travels.
+    Committed {
+        id: u64,
+        version: u64,
+        bytes: u64,
+    },
     Ok {
         id: u64,
     },
@@ -296,6 +335,7 @@ impl ServerMsg {
             | Self::Deliveries { id, .. }
             | Self::PresenceFeed { id, .. }
             | Self::Peers { id, .. }
+            | Self::Committed { id, .. }
             | Self::Ok { id }
             | Self::Refused { id, .. } => *id,
         }
@@ -368,6 +408,11 @@ pub fn joined_with(id: u64, join: Join, codec: &mut dyn DocumentCodec) -> Result
 /// Build the wire's answer to a submission.
 pub fn accepted(id: u64, accepted: Accepted) -> ServerMsg {
     ServerMsg::Accepted { id, version: accepted.version }
+}
+
+/// Build the wire's answer to a commit: the relay's receipt, without the document bytes.
+pub fn committed(id: u64, receipt: CommitReceipt) -> ServerMsg {
+    ServerMsg::Committed { id, version: receipt.version, bytes: receipt.bytes }
 }
 
 fn frame_error(error: frame::FrameError) -> WireError {

@@ -251,6 +251,7 @@ pub enum Request {
     PublishPresence { at: Option<Presence> },
     PresenceSince { since: u64 },
     Peers,
+    Commit,
 }
 
 impl Request {
@@ -262,6 +263,7 @@ impl Request {
             Request::PublishPresence { at } => ClientMsg::PublishPresence { id, at },
             Request::PresenceSince { since } => ClientMsg::PresenceSince { id, since },
             Request::Peers => ClientMsg::Peers { id },
+            Request::Commit => ClientMsg::Commit { id },
         }
     }
 }
