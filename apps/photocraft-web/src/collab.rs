@@ -270,6 +270,7 @@ mod lane {
     };
 
     use super::{HistoryCommand, SessionQuery};
+    use crate::host_bridge::{Bridge, ParentSink, Peer, SessionState};
 
     /// What the lane tells the page about its connection.
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -394,12 +395,23 @@ mod lane {
         reconnect_pending: bool,
         /// A step's authoritative document changed and should be shown once the queue drains.
         dirty: bool,
+        /// The cabinet's outgoing half: `session-state` and `presence` to the embedding page.
+        bridge: Bridge<ParentSink>,
     }
 
     /// A reconnect budget per page load; beyond it the page reports the error and stops dialling.
     const MAX_RECONNECTS: u8 = 3;
     /// How often a joined replica asks for remote deliveries when it has nothing to send.
     const POLL: Duration = Duration::from_millis(250);
+
+    /// The contract's spelling of a relay role.
+    fn role_name(role: Role) -> &'static str {
+        match role {
+            Role::Owner => "owner",
+            Role::Editor => "editor",
+            Role::Viewer => "viewer",
+        }
+    }
 
     impl Lane {
         /// Dial the relay and register the engine observer. The join itself waits for the socket's
@@ -427,6 +439,7 @@ mod lane {
                 reconnects: 0,
                 reconnect_pending: false,
                 dirty: false,
+                bridge: Bridge::hosted(ParentSink::detect()),
             })
         }
 
@@ -506,6 +519,7 @@ mod lane {
             self.submit(engine);
             self.poll_remote();
             self.show(engine);
+            self.report_host();
             ctx.request_repaint_after(Duration::from_millis(50));
         }
 
@@ -733,6 +747,35 @@ mod lane {
                     st.set_active_layer(top);
                 }
             }
+        }
+
+        /// Tell the cabinet's iframe how the lane is doing: `session-state` when the status or the
+        /// reason changes (a publication refusal that ends the lane included), and `presence`
+        /// when the room's people change. Both are deduplicated by the bridge, so reporting on
+        /// every frame loop pass is cheap; without `?host=parent` the bridge has no sink.
+        fn report_host(&mut self) {
+            let participants = self.peers();
+            let state = match &self.state {
+                LinkState::WaitingForDocument | LinkState::Connecting | LinkState::Joining | LinkState::Reconnecting => {
+                    SessionState::connecting(participants.clone())
+                }
+                LinkState::Live => SessionState::online(participants.clone()),
+                LinkState::ReloadRequired => SessionState::error(i18n::t("Reopen the file to rejoin"), participants.clone()),
+                LinkState::Unavailable(reason) => SessionState::error(reason.clone(), participants.clone()),
+            };
+            self.bridge.state(state);
+            self.bridge.presence(&participants);
+        }
+
+        /// The room as the cabinet lists it: the panel's rows with their relay roles, and this
+        /// page's own peer when the relay's handoff has not named it yet.
+        fn peers(&self) -> Vec<Peer> {
+            let mut peers: Vec<Peer> =
+                self.panel.rows().into_iter().map(|row| Peer { peer: row.peer, role: role_name(row.role).to_owned(), is_self: row.is_self }).collect();
+            if !peers.iter().any(|peer| peer.is_self) {
+                peers.push(Peer { peer: self.query.peer.clone(), role: role_name(self.role()).to_owned(), is_self: true });
+            }
+            peers
         }
 
         fn refused(&mut self, refusal: Refusal) {
