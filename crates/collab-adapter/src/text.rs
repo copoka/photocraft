@@ -106,10 +106,11 @@ impl TextEdit {
     /// The string the edit produces when the replica's current text is `current`.
     ///
     /// The seeded ids are per index, so a replica that holds a different string still applies the
-    /// tombstones and the insertion to the characters at those positions. That is what lets a
-    /// text step land on a document another actor changed: a refused whole-string swap would drop
-    /// the change, while the shared engine's operations are idempotent and order-independent for
-    /// edits written over the same base.
+    /// tombstones and the insertion to the characters at those positions. Edits written over the
+    /// same base are idempotent and order-independent in the shared engine; the current seam uses
+    /// this to render a replay onto the base, and the persistent session store will use it for a
+    /// concurrent third string. Until that store exists `apply_text` refuses a third string rather
+    /// than guessing where its ids belong.
     pub fn render_onto(&self, current: &str) -> Result<String, TextError> {
         let store = TextStore::new(SCRATCH_DOCUMENT);
         let text = TextId::new("photocraft:text-edit");

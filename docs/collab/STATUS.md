@@ -2,6 +2,35 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.51 — 2026-12-13 — инкремент 24: текст через общий craft-crdt, пин 83724dbd
+
+- Пин RFC-0020: `craft-live`/`craft-crdt` — `copoka/craft-libs` `83724dbd`
+  (ADR-0016 §3; #8139/#8201 ещё open). Остальные `craft-*` — `storytold`
+  `b0b8826f` после drift-merge; `craft-crdt` берёт `craft-live` по `path`,
+  поэтому два rev'а дали бы два `craft_live` в графе.
+- `crates/collab-adapter/src/text.rs`: `TextStore` = `craft_crdt::CrdtTexts` за
+  `craft_live::Texts`; `layer_text_id` = `photocraft:text-layer/<id>`; seed
+  базовой строки детерминирован (`replica 0`, счётчик = индекс); `TextEdit` —
+  лог `TextOp` замены с content-derived автором; повторная доставка — no-op,
+  `TextState::from_ops(ops())` восстанавливает состояние.
+- `StructuralDelta::Text` несёт `edit: Option<TextEdit>`: `diff` строит лог,
+  `apply_text` рендерит его через `TextStore` и сверяет с `after.text`;
+  styling-поля остаются whole-value шагом, дельта без `edit` (старый пир)
+  применяется как раньше. `photocraft_io::collab_codec` кодирует лог в имени
+  `.pcraft` и остаётся серверным кодеком и конформанс-оракулом.
+- Conformance: `crates/collab-adapter/tests/it/texts.rs` — join-after-restart,
+  double-apply, `ops()`/`from_ops()` roundtrip; io-тест кириллицы декодирует
+  шаг и рендерит его общим движком.
+- Гейты `agents`: адаптер 20 unit + 111 it, io `collab_codec` 5/5, clippy и
+  `fmt --check` — чисто; `cargo xtask ci` — 9/10 шагов ok, 24 549/24 550;
+  единственный red — известный `automation::it mcp_wait` (память хоста, 5.43;
+  файл побайтно `origin/main`), коду инкремента не принадлежит.
+- Дрейф: `origin/main` `adfaf707e4` влит (`b06e9637`), конфликт `Cargo.toml`
+  снят в пользу пина storytold `b0b8826f` + форк-пары `83724dbd`; `.github`
+  побайтно `fork/main`.
+- Дальше: постоянный `TextStore` в `SessionCore`/`Room` — lock-free путь и
+  третья конкурентная строка; re-pin на смерженные #8139/#8201 отдельным срезом.
+
 ## 5.50 — 2026-12-13 — инкремент 23: стор кабинета хранит историю коммитов
 
 - `crates/io/src/collab_cabinet.rs`: `CommitStore` больше не заменяет один
@@ -1376,16 +1405,20 @@
 
 ## Next session
 
-Truth `collab/integration` несёт инкременты 21–23 и запись 5.50: приёмка
+Truth `collab/integration` несёт инкременты 21–24 и запись 5.51: приёмка
 `docs/collab/acceptance.md` закрыта **8/8**, браузерный стенд `e2e` даёт 3×3
 (Chromium/Firefox/WebKit), стор кабинета хранит историю коммитов
-(`latest`/`versions`/`read`). `.github` побайтно `fork/main`; drift-merge
-поднял пин craft-libs до `6bc55e5`; PR #16984/#16985/#21782 не менялись.
+(`latest`/`versions`/`read`), текст слоя идёт через общий `craft_live::Texts`
+(`TextStore`/`TextEdit`, пин `copoka/craft-libs` `83724dbd`). `.github`
+побайтно `fork/main`; drift-merge поднял storytold-пин до `b0b8826f`
+(`origin/main` `adfaf707e4` влит `b06e9637`); PR #16984/#16985 не менялись.
 
-1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
-   codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34) и
-   кодек коммита (5.41) остаются источником для серверной реализации.
-2. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
-   (пин `fork/main`), гейт на `agents`, push ключом форка. На 2026-12-13
-   `origin/main` `e7b75337f8` влит (`7f0dd6f181`), гейт зелёный.
-3. `photocraft-commit-history` — **закрыт** инкрементом 23 (5.50).
+1. Lock-free текст: постоянный `TextStore` в `SessionCore`/`Room` (сид из
+   авторитетного документа, реплей журнала), затем третья конкурентная строка
+   перестаёт быть `PropertyConflict`; `render_onto` уже готов к этому пути.
+2. Re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 — отдельный срез;
+   сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold.
+3. Дрейф `origin/main` — рутинный пункт: merge, `.github` не менять, гейт,
+   push ключом форка.
+4. Развёртывание кабинета (сертификат, ключ, каталог стора, адрес листенера) —
+   у деплоя кабинета, не у кода проекта.
