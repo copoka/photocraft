@@ -120,10 +120,15 @@
   отдаётся (`collab_cabinet.rs:96`); подписанный тикет и TLS-дверь —
   `collab_cabinet.rs:121,156`.
 - Исходная доступна: коммит пишется в отдельный каталог стора; исходный файл
-  только читается (`import`), код его не перезаписывает. Ограничение: стор
-  хранит **последний** коммит (`store` заменяет `commit.bin`/`commit.json`),
-  истории версий нет — если кабинету нужны все версии, это отдельный
-  инкремент.
+  только читается (`import`), код его не перезаписывает.
+- История версий (инкремент 23): каждая версия — свой неизменяемый файл
+  `commit-<version>-<digest>.bin`, манифест `commit.json` перечисляет их.
+  `latest` — новейшая по умолчанию, `versions()` — список, `read(version)` —
+  любая версия после рестарта; размер и BLAKE3 сверяются до выдачи.
+  `collab_cabinet.rs` `every_commit_is_kept_and_any_version_reads_back_after_a_restart`,
+  `a_damaged_version_is_refused_while_the_newest_still_serves`,
+  `a_single_commit_store_opens_as_one_version`; стор прежнего формата читается
+  как одна версия.
 - PSD: `collab_host.rs:102` — коммит открывается с слоями и текстом комнаты;
   `big_psd.rs:106` — 10 000², три слоя, два автора, commit, переоткрытие;
   слои, пиксели и render-digest совпадают, `PsdFile::from_bytes/to_bytes`
@@ -218,5 +223,6 @@
    `apps/photocraft-web/e2e`, 3×3 зелёные, четыре дефекта исправлены (см. §8).
 2. Общий контракт `craft-crdt`/`craft-libs#160` в пин — заменить локальный
    `DocumentCodec`/`seam` общим; production-кодек — источник.
-3. (Опционально) `photocraft-commit-history` — хранить несколько версий
-   коммита, если кабинету нужна история, а не последняя версия.
+3. `photocraft-commit-history` — **закрыт** (2026-12-13): стор кабинета
+   хранит все версии, `latest` — по умолчанию, `read(version)` — любая
+   (см. §6).

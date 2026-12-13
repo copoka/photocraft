@@ -12,10 +12,10 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use photocraft_collab_adapter::{Role, Session};
+use photocraft_collab_adapter::{Edit, Role, Session, diff};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer};
-use photocraft_geom::Size;
+use photocraft_geom::{Rect, Size};
 use photocraft_io::collab_cabinet::{CabinetKey, CommitStore, IdentityError, StoreError, StoredCommit, TlsFront};
 use photocraft_io::collab_commit::{CommitFormat, relay_with_commit};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -62,6 +62,29 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     dir
 }
 
+/// The file a stored version lives in: named after the version and its digest.
+fn version_file(dir: &std::path::Path, version: u64) -> std::path::PathBuf {
+    let prefix = format!("commit-{version}-");
+    std::fs::read_dir(dir)
+        .expect("the store directory")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .find(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".bin")))
+        .expect("the version's file")
+}
+
+fn paint(doc: &mut Document, x: i32, y: i32, rgba: [f32; 4]) {
+    let layer = doc.layers[0].id;
+    let surface = doc.layer_mut(layer).expect("a layer").surface_mut().expect("a raster surface");
+    let px = photocraft_raster::from_rgba(&surface.format(), rgba);
+    surface.fill_rect(Rect::from_xywh(x, y, 8, 8), &px);
+}
+
+fn pixel(doc: &Document, x: i32, y: i32) -> [u8; 4] {
+    let surface = doc.layers[0].surface().expect("a raster surface");
+    surface.rgba(x, y).map(|channel| (channel * 255.0).round() as u8)
+}
+
 /// The cabinet's commit point drains the sink's file into the store; a new process finds it.
 #[test]
 fn a_committed_room_is_still_there_after_a_restart() {
@@ -100,7 +123,7 @@ fn a_damaged_store_is_refused() {
     let stored: StoredCommit = store.store(CommitFormat::Psd, 4, &bytes).expect("the commit stores");
     assert_eq!(stored.format, CommitFormat::Psd, "the store remembers which file it holds");
 
-    let file = dir.join("commit.bin");
+    let file = version_file(&dir, 4);
     let mut damaged = std::fs::read(&file).expect("the committed file");
     damaged[0] ^= 0xff;
     std::fs::write(&file, &damaged).expect("the damaged file");
@@ -112,6 +135,110 @@ fn a_damaged_store_is_refused() {
     std::fs::write(dir.join("commit.json"), b"{ not json").expect("the damaged manifest");
     std::fs::write(&file, &bytes).expect("the file is back");
     assert!(matches!(store.latest(), Err(StoreError::Corrupt { .. })), "an unreadable manifest is a refusal");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Several commits of one room are several versions: the newest is the default, and every older
+/// one reads back with its own bytes after the process restarted.
+#[test]
+fn every_commit_is_kept_and_any_version_reads_back_after_a_restart() {
+    const STEPS: [([f32; 4], [u8; 4]); 3] =
+        [([1.0, 0.0, 0.0, 1.0], [255, 0, 0, 255]), ([0.0, 1.0, 0.0, 1.0], [0, 255, 0, 255]), ([0.0, 0.0, 1.0, 1.0], [0, 0, 255, 255])];
+
+    let dir = scratch("history");
+    let store = CommitStore::open(&dir).expect("the store opens");
+    assert!(store.latest().expect("an empty store reads").is_none(), "a room that never committed has no file");
+    assert!(store.versions().expect("an empty store lists").is_empty(), "an empty store has no versions");
+
+    let (relay, file) = relay_with_commit(base(), CommitFormat::Pcraft);
+    let mut owner = relay.connect("alice");
+    owner.join(Role::Owner, None).expect("the owner joins");
+    let mut stored = Vec::new();
+    for (step, (rgba, _)) in STEPS.iter().enumerate() {
+        let before = relay.document().expect("the relay holds a document");
+        let mut after = before.clone();
+        let x = 20 + 20 * step as i32;
+        paint(&mut after, x, 20, *rgba);
+        let edit = Edit::new("paint.stroke", diff(&before, &after).expect("the stroke reads"));
+        owner.submit(edit, relay.head()).expect("the owner paints");
+        let receipt = owner.commit().expect("the sink writes the file");
+        assert_eq!(receipt.version, relay.head(), "the receipt names the version the commit serialised");
+        let version = store.drain(CommitFormat::Pcraft, receipt.version, &file).expect("the commit stores").expect("a commit was pending");
+        stored.push(version);
+    }
+    assert_eq!(stored.iter().map(|commit| commit.version).collect::<Vec<_>>(), vec![1, 2, 3], "three sequential room versions");
+    assert_eq!(
+        store.versions().expect("the store lists").iter().map(|version| version.version).collect::<Vec<_>>(),
+        vec![1, 2, 3],
+        "the manifest lists every version, oldest first"
+    );
+
+    let reopened = CommitStore::open(&dir).expect("the store reopens");
+    assert_eq!(reopened.latest().expect("the store reads").expect("the newest version survived"), stored[2], "the newest commit is the default");
+    assert_eq!(
+        reopened.versions().expect("the store lists").iter().map(|version| version.version).collect::<Vec<_>>(),
+        vec![1, 2, 3],
+        "a restart keeps the manifest"
+    );
+    for (step, older) in stored[..2].iter().enumerate() {
+        let read = reopened.read(older.version).expect("the store reads").expect("an older version survived the restart");
+        assert_eq!(&read, older, "an older version comes back byte for byte");
+        let opened = photocraft_format::load_from_bytes_with(&read.bytes, &photocraft_format::LoadOptions::default()).expect("an older .pcraft opens");
+        assert_eq!(pixel(&opened, 20 + 20 * step as i32, 20), STEPS[step].1, "the file is the version it claims");
+    }
+    assert!(reopened.read(99).expect("the store reads").is_none(), "a version the room never stored is not there");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One damaged version is refused, and the newest one still serves: the refusal is per version.
+#[test]
+fn a_damaged_version_is_refused_while_the_newest_still_serves() {
+    let dir = scratch("damaged-version");
+    let store = CommitStore::open(&dir).expect("the store opens");
+    store.store(CommitFormat::Pcraft, 1, b"first").expect("the first version stores");
+    let second = store.store(CommitFormat::Pcraft, 2, b"second").expect("the second version stores");
+
+    let file = version_file(&dir, 1);
+    let mut damaged = std::fs::read(&file).expect("the version's file");
+    damaged[0] ^= 0xff;
+    std::fs::write(&file, &damaged).expect("the damaged version");
+    assert!(matches!(store.read(1), Err(StoreError::Corrupt { .. })), "flipped bytes are a refusal for their version");
+    assert_eq!(store.latest().expect("the store reads").expect("the newest version serves"), second);
+    assert_eq!(store.read(2).expect("the store reads").expect("the second version serves"), second);
+
+    std::fs::remove_file(version_file(&dir, 2)).expect("the newest file is gone");
+    assert!(matches!(store.read(2), Err(StoreError::Corrupt { .. })), "a missing version file is a refusal");
+    assert!(matches!(store.latest(), Err(StoreError::Corrupt { .. })), "the newest version cannot be served without its file");
+    assert!(matches!(store.read(1), Err(StoreError::Corrupt { .. })), "the damaged version never becomes a file");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A store written before the history (one `commit.bin` and one manifest) still opens, and its
+/// version stays readable after the next commit migrates the manifest.
+#[test]
+fn a_single_commit_store_opens_as_one_version() {
+    let dir = scratch("legacy");
+    let bytes = b"the committed file".to_vec();
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    std::fs::write(dir.join("commit.bin"), &bytes).expect("the legacy file");
+    let manifest = format!(r#"{{"format":"psd","version":4,"bytes":{},"digest":"{digest}"}}"#, bytes.len());
+    std::fs::write(dir.join("commit.json"), manifest).expect("the legacy manifest");
+
+    let store = CommitStore::open(&dir).expect("the store opens");
+    let legacy = store.latest().expect("the legacy store reads").expect("the legacy version survives");
+    assert_eq!(legacy.version, 4);
+    assert_eq!(legacy.format, CommitFormat::Psd, "the legacy manifest names the file's format");
+    assert_eq!(legacy.bytes, bytes);
+    assert_eq!(store.read(4).expect("the store reads").expect("the version reads"), legacy);
+    assert_eq!(store.versions().expect("the store lists").len(), 1, "the legacy store is one version");
+
+    let next = store.store(CommitFormat::Pcraft, 5, b"next").expect("the next commit stores");
+    assert_eq!(store.latest().expect("the store reads").expect("the newest version serves"), next);
+    assert_eq!(store.read(4).expect("the store reads").expect("the legacy version still reads"), legacy);
+    assert_eq!(store.versions().expect("the store lists").len(), 2, "the migration keeps the legacy version");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

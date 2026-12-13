@@ -3,9 +3,11 @@
 //! The adapter owns the room; what surrounds it is the cabinet's (`INTEGRATION.md` «Открытие и
 //! сохранение», TASK §7):
 //!
-//! * [`CommitStore`] keeps the file a commit produced on disk. The [`CommitFile`] the production
-//!   sink fills is drained into it, and `latest` hands the bytes back after the process restarted —
-//!   and refuses a store whose file and manifest disagree instead of serving a damaged file;
+//! * [`CommitStore`] keeps the files commits produced on disk. The [`CommitFile`] the production
+//!   sink fills is drained into it under the version the receipt named, every version stays
+//!   readable by that version, `latest` is the default and hands the newest bytes back after the
+//!   process restarted — and a store whose file and manifest disagree is refused instead of
+//!   serving a damaged file;
 //! * [`CabinetKey`] signs the participant identity the cabinet authenticated. The relay host trusts
 //!   `?peer=` only because the cabinet put it there: a ticket names the peer, the room, the role
 //!   and an expiry, and a name, room, role or expiry the cabinet did not sign is refused. The role
@@ -40,9 +42,10 @@ use photocraft_collab_adapter::Role;
 
 use crate::collab_commit::{CommitFile, CommitFormat};
 
-/// The committed file and the manifest that describes it.
-const COMMIT_FILE: &str = "commit.bin";
+/// The manifest of every version the store holds; it names one file per version.
 const COMMIT_MANIFEST: &str = "commit.json";
+/// The fixed file a store written before the history kept; read so such a store still opens.
+const LEGACY_COMMIT_FILE: &str = "commit.bin";
 /// The most an upgrade request head may take, as on the relay's own socket.
 const MAX_HEAD: usize = 16 * 1024;
 /// How long the front door holds the TLS stream in one read before the other direction may write.
@@ -79,24 +82,78 @@ pub enum StoreError {
     },
 }
 
-/// The cabinet's storage of the last commit, one directory per room.
+/// The cabinet's storage of a room's commits, one directory per room.
 ///
 /// The relay's commit point writes it and whatever serves the file reads it, before and after a
-/// restart. Neither file is replaced in place: bytes and manifest go through a synced `.tmp` and a
-/// rename, bytes first, manifest last, so the manifest is the commit point. A process that stops
-/// between the two leaves a store `latest` refuses rather than a file with the wrong version.
+/// restart. Every commit keeps its own content-addressed file and the manifest lists the versions;
+/// `latest` is the newest, `versions` lists them and `read` hands back any one of them by the
+/// room version it serialised. Neither the files nor the manifest are replaced in place: bytes and
+/// manifest go through a synced `.tmp` and a rename, a version's bytes first, the manifest that
+/// names them last, so the manifest is the commit point. A process that stops between the two
+/// leaves an orphan file the manifest ignores, never a manifest that names bytes that are absent.
 #[derive(Clone, Debug)]
 pub struct CommitStore {
     dir: PathBuf,
 }
 
-/// What the manifest says, and the only thing `latest` trusts before it checks the bytes.
-#[derive(serde::Deserialize, serde::Serialize)]
-struct Manifest {
+/// One version the store holds, as the manifest records it; reading the bytes is [`CommitStore::read`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommitVersion {
+    /// Which file the version is.
+    pub format: CommitFormat,
+    /// The room version the commit serialised.
+    pub version: u64,
+    /// The stored file's size in bytes.
+    pub bytes: u64,
+    /// BLAKE3 of the file, hex.
+    pub digest: String,
+}
+
+/// One manifest entry: what a version is and which file in the store holds it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+struct VersionEntry {
     format: String,
     version: u64,
     bytes: u64,
     digest: String,
+    file: String,
+}
+
+/// What the manifest lists, and the only thing a read trusts before it checks the bytes.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Manifest {
+    versions: Vec<VersionEntry>,
+}
+
+/// The single-file manifest a store written before the history has; read, never written.
+#[derive(serde::Deserialize)]
+struct LegacyManifest {
+    format: String,
+    version: u64,
+    bytes: u64,
+    digest: String,
+}
+
+/// Either manifest shape: the history's or the one it replaced.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ManifestFile {
+    Versions(Manifest),
+    Legacy(LegacyManifest),
+}
+
+impl From<LegacyManifest> for Manifest {
+    fn from(legacy: LegacyManifest) -> Manifest {
+        Manifest {
+            versions: vec![VersionEntry {
+                format: legacy.format,
+                version: legacy.version,
+                bytes: legacy.bytes,
+                digest: legacy.digest,
+                file: LEGACY_COMMIT_FILE.to_owned(),
+            }],
+        }
+    }
 }
 
 impl CommitStore {
@@ -112,13 +169,21 @@ impl CommitStore {
         &self.dir
     }
 
-    /// Store `bytes` as the room's newest commit and return what was stored.
+    /// Store `bytes` as a version of the room's commit and return what was stored.
+    ///
+    /// A version's bytes go to their own file, named after the version and their digest, before
+    /// the manifest names them: a repeated store of a version already held replaces its entry and
+    /// leaves the history alone, and a crash between the bytes and the manifest leaves a file the
+    /// manifest ignores. The manifest is written last and is the commit point.
     pub fn store(&self, format: CommitFormat, version: u64, bytes: &[u8]) -> Result<StoredCommit, StoreError> {
         let digest = blake3::hash(bytes).to_hex().to_string();
-        let manifest = Manifest { format: format_name(format).to_owned(), version, bytes: bytes.len() as u64, digest: digest.clone() };
-        let manifest = serde_json::to_vec(&manifest).map_err(|error| StoreError::Io(format!("the manifest: {error}")))?;
-        write_atomic(&self.dir.join(COMMIT_FILE), bytes)?;
-        write_atomic(&self.dir.join(COMMIT_MANIFEST), &manifest)?;
+        let name = version_file_name(version, &digest);
+        write_atomic(&self.dir.join(&name), bytes)?;
+        let mut manifest = self.manifest()?.unwrap_or(Manifest { versions: Vec::new() });
+        manifest.versions.retain(|entry| entry.version != version);
+        manifest.versions.push(VersionEntry { format: format_name(format).to_owned(), version, bytes: bytes.len() as u64, digest: digest.clone(), file: name });
+        manifest.versions.sort_by_key(|entry| entry.version);
+        self.write_manifest(&manifest)?;
         Ok(StoredCommit { format, version, bytes: bytes.to_vec(), digest })
     }
 
@@ -126,30 +191,35 @@ impl CommitStore {
     ///
     /// The file is checked against the manifest — size, then digest — before it is handed out; a
     /// mismatch, a manifest without its file and an unreadable manifest are all a refusal, not a
-    /// file: the two are written together and half of them is not a version.
+    /// file: the manifest is the commit point and half of it is not a version.
     pub fn latest(&self) -> Result<Option<StoredCommit>, StoreError> {
-        let manifest_path = self.dir.join(COMMIT_MANIFEST);
-        let text = match fs::read(&manifest_path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(StoreError::Io(format!("{}: {error}", manifest_path.display()))),
-        };
-        let manifest: Manifest = serde_json::from_slice(&text).map_err(|error| corrupt(&manifest_path, format!("the manifest is not JSON: {error}")))?;
-        let format = match manifest.format.as_str() {
-            "pcraft" => CommitFormat::Pcraft,
-            "psd" => CommitFormat::Psd,
-            other => return Err(corrupt(&manifest_path, format!("the manifest's format is {other:?}"))),
-        };
-        let file = self.dir.join(COMMIT_FILE);
-        let bytes = fs::read(&file).map_err(|error| corrupt(&file, format!("the manifest names a file this store does not hold: {error}")))?;
-        if bytes.len() as u64 != manifest.bytes {
-            return Err(corrupt(&file, format!("{} bytes, the manifest says {}", bytes.len(), manifest.bytes)));
+        let Some(manifest) = self.manifest()? else { return Ok(None) };
+        let Some(entry) = manifest.versions.iter().max_by_key(|entry| entry.version) else { return Ok(None) };
+        self.read_entry(entry).map(Some)
+    }
+
+    /// Every version the store holds, oldest first, as the manifest records them.
+    ///
+    /// The metadata is not a promise about the bytes: [`CommitStore::read`] checks a version's
+    /// file against its size and digest before handing it out.
+    pub fn versions(&self) -> Result<Vec<CommitVersion>, StoreError> {
+        let Some(manifest) = self.manifest()? else { return Ok(Vec::new()) };
+        let mut versions = Vec::with_capacity(manifest.versions.len());
+        for entry in &manifest.versions {
+            let format = parse_format(&entry.format).ok_or_else(|| corrupt(&self.manifest_path(), format!("the manifest's format is {:?}", entry.format)))?;
+            versions.push(CommitVersion { format, version: entry.version, bytes: entry.bytes, digest: entry.digest.clone() });
         }
-        let digest = blake3::hash(&bytes).to_hex().to_string();
-        if digest != manifest.digest {
-            return Err(corrupt(&file, "the bytes are not the digest the manifest signed".to_owned()));
-        }
-        Ok(Some(StoredCommit { format, version: manifest.version, bytes, digest }))
+        Ok(versions)
+    }
+
+    /// The commit stored for `version`, or `None` while the store never stored that version.
+    ///
+    /// The file is checked against the manifest — size, then digest — before it is handed out; a
+    /// missing file, a mismatch and an unreadable manifest are all a refusal, not a file.
+    pub fn read(&self, version: u64) -> Result<Option<StoredCommit>, StoreError> {
+        let Some(manifest) = self.manifest()? else { return Ok(None) };
+        let Some(entry) = manifest.versions.iter().find(|entry| entry.version == version) else { return Ok(None) };
+        self.read_entry(entry).map(Some)
     }
 
     /// Take the pending commit out of the sink's [`CommitFile`] and store it under `version`.
@@ -162,6 +232,59 @@ impl CommitStore {
         let Some(bytes) = file.take().map_err(StoreError::Io)? else { return Ok(None) };
         self.store(format, version, &bytes).map(Some)
     }
+
+    fn manifest_path(&self) -> PathBuf {
+        self.dir.join(COMMIT_MANIFEST)
+    }
+
+    /// The manifest as the history writes it; a manifest from before the history is one entry.
+    fn manifest(&self) -> Result<Option<Manifest>, StoreError> {
+        let path = self.manifest_path();
+        let text = match fs::read(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(StoreError::Io(format!("{}: {error}", path.display()))),
+        };
+        let file: ManifestFile = serde_json::from_slice(&text).map_err(|error| corrupt(&path, format!("the manifest is not JSON: {error}")))?;
+        let mut manifest = match file {
+            ManifestFile::Versions(manifest) => manifest,
+            ManifestFile::Legacy(legacy) => Manifest::from(legacy),
+        };
+        manifest.versions.sort_by_key(|entry| entry.version);
+        Ok(Some(manifest))
+    }
+
+    fn write_manifest(&self, manifest: &Manifest) -> Result<(), StoreError> {
+        let path = self.manifest_path();
+        let bytes = serde_json::to_vec(manifest).map_err(|error| StoreError::Io(format!("{}: {error}", path.display())))?;
+        write_atomic(&path, &bytes)
+    }
+
+    /// Read one version's file and check it against its manifest entry before handing it out.
+    fn read_entry(&self, entry: &VersionEntry) -> Result<StoredCommit, StoreError> {
+        let manifest_path = self.manifest_path();
+        let format = parse_format(&entry.format).ok_or_else(|| corrupt(&manifest_path, format!("the manifest's format is {:?}", entry.format)))?;
+        let file = self.version_path(entry)?;
+        let bytes = fs::read(&file).map_err(|error| corrupt(&file, format!("the manifest names a file this store does not hold: {error}")))?;
+        if bytes.len() as u64 != entry.bytes {
+            return Err(corrupt(&file, format!("{} bytes, the manifest says {}", bytes.len(), entry.bytes)));
+        }
+        let digest = blake3::hash(&bytes).to_hex().to_string();
+        if digest != entry.digest {
+            return Err(corrupt(&file, "the bytes are not the digest the manifest signed".to_owned()));
+        }
+        Ok(StoredCommit { format, version: entry.version, bytes, digest })
+    }
+
+    /// The file a manifest entry names, refusing anything but one plain name inside the store.
+    fn version_path(&self, entry: &VersionEntry) -> Result<PathBuf, StoreError> {
+        let path = Path::new(&entry.file);
+        let mut components = path.components();
+        match (components.next(), components.next()) {
+            (Some(std::path::Component::Normal(_)), None) => Ok(self.dir.join(path)),
+            _ => Err(corrupt(&self.manifest_path(), format!("the manifest names {:?}, not a file in the store", entry.file))),
+        }
+    }
 }
 
 fn format_name(format: CommitFormat) -> &'static str {
@@ -169,6 +292,19 @@ fn format_name(format: CommitFormat) -> &'static str {
         CommitFormat::Pcraft => "pcraft",
         CommitFormat::Psd => "psd",
     }
+}
+
+fn parse_format(name: &str) -> Option<CommitFormat> {
+    match name {
+        "pcraft" => Some(CommitFormat::Pcraft),
+        "psd" => Some(CommitFormat::Psd),
+        _ => None,
+    }
+}
+
+/// The file a version's bytes live in: the version and the digest make it immutable and unique.
+fn version_file_name(version: u64, digest: &str) -> String {
+    format!("commit-{version}-{digest}.bin")
 }
 
 fn corrupt(path: &Path, reason: String) -> StoreError {

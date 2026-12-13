@@ -2,6 +2,29 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.50 — 2026-12-13 — инкремент 23: стор кабинета хранит историю коммитов
+
+- `crates/io/src/collab_cabinet.rs`: `CommitStore` больше не заменяет один
+  файл. Каждая версия — `commit-<version>-<digest>.bin`; манифест
+  `commit.json` (`{"versions":[…]}`) пишется последним и остаётся точкой
+  коммита. `latest` — новейшая по умолчанию, `versions()` — список,
+  `read(version)` — любая версия; размер и BLAKE3 сверяются до выдачи, имя
+  файла из манифеста обязано быть одним компонентом внутри стора.
+- Прежний формат (`commit.bin` + `format/version/bytes/digest`) читается как
+  одна версия; следующий коммит мигрирует манифест, старый файл остаётся
+  читаемым.
+- Тесты `crates/io/tests/it/collab_cabinet.rs`:
+  `every_commit_is_kept_and_any_version_reads_back_after_a_restart` — три
+  последовательных коммита живой комнаты (версии 1,2,3), после переоткрытия
+  `latest` = 3, `read(1..2)` отдают свои байты и открываются как `.pcraft` с
+  пикселем своего шага; `a_damaged_version_is_refused_while_the_newest_still_serves`;
+  `a_single_commit_store_opens_as_one_version`.
+- Гейт `agents`: `cargo test -p photocraft-io --test it collab_cabinet` 7/7;
+  `cargo clippy -p photocraft-io --all-targets -- -D warnings` — чисто;
+  `rustfmt --check` по двум файлам — чисто.
+- Дальше: дрейф `origin/main` `e7b75337f8` (не предок truth) — merge в truth
+  и гейт; затем общий контракт `craft-crdt`/`craft-libs#160` (Next session §1).
+
 ## 5.49 — 2026-12-13 — приёмка TASK §8: браузерный стенд 3×3, четыре дефекта закрыты
 
 - `apps/photocraft-web/e2e`: Playwright + `harness.html` (кадр как кабинет,
@@ -1349,9 +1372,10 @@
 
 ## Next session
 
-Truth `collab/integration` несёт инкременты 21–22 и запись 5.49: приёмка
+Truth `collab/integration` несёт инкременты 21–23 и запись 5.50: приёмка
 `docs/collab/acceptance.md` закрыта **8/8**, браузерный стенд `e2e` даёт 3×3
-(Chromium/Firefox/WebKit). `.github` побайтно `fork/main`; пин и PR
+(Chromium/Firefox/WebKit), стор кабинета хранит историю коммитов
+(`latest`/`versions`/`read`). `.github` побайтно `fork/main`; пин и PR
 #16984/#16985/#21782 не менялись.
 
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
@@ -1359,5 +1383,6 @@ Truth `collab/integration` несёт инкременты 21–22 и запис
    кодек коммита (5.41) остаются источником для серверной реализации.
 2. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка. На 2026-12-13
-   `origin/main` `f58d30c047` — предок truth, дрейфа нет.
-3. (Опционально) `photocraft-commit-history` — несколько версий коммита.
+   `origin/main` `e7b75337f8` — **не** предок truth: merge выполняется
+   отдельным проходом.
+3. `photocraft-commit-history` — **закрыт** инкрементом 23 (5.50).
