@@ -28,8 +28,10 @@ if [ ! -d node_modules ]; then
   echo "==> installing Playwright"
   npm install
 fi
-# Firefox and WebKit are usually not cached; Chromium usually is. Idempotent.
-npx playwright install firefox webkit
+# Firefox and WebKit are usually not cached; Chromium usually is. Idempotent. The command exits
+# non-zero when a host is missing a browser's system libraries even though the binary downloaded;
+# the per-engine run below decides whether the browser can actually start.
+npx playwright install chromium firefox webkit || echo "playwright install reported missing host dependencies; continuing"
 
 echo "==> running the acceptance"
 # One engine per invocation: each Playwright run starts its own relay (fresh room), so a layer a
