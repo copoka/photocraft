@@ -8,13 +8,15 @@
 //! Prints `listening ws://ADDR/session` once the listener is bound, then answers stdin:
 //!
 //! * `verify` — prints `head=N` and the file size of the last commit (if any);
-//! * `commit` — joins as the owner, commits through [`photocraft_io::collab_commit`] and writes
-//!   the bytes to `--out`;
+//! * `commit` — joins as the owner, commits through [`photocraft_io::collab_commit`], drains the
+//!   file into the `--store` directory (when given) and writes the bytes to `--out`;
+//! * `verify` also prints the version and size the store kept, so a restart that found the last
+//!   commit is visible before anything commits again;
 //! * `stop` — shuts the host down.
 //!
 //! The pages dial `ws://ADDR/session?peer=alice`. This is the same listener as the browser
 //! conformance host; the difference is the commit point: the relay carries the production sink
-//! instead of answering `Unsupported`.
+//! instead of answering `Unsupported`, and the cabinet's store keeps the file across restarts.
 
 use std::io::{BufRead, Write};
 
@@ -22,6 +24,7 @@ use photocraft_collab_adapter::{RelayHost, Role, Session};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer};
 use photocraft_geom::Size;
+use photocraft_io::collab_cabinet::CommitStore;
 use photocraft_io::collab_commit::{CommitFile, CommitFormat, relay_with_commit};
 
 fn base() -> Document {
@@ -34,6 +37,7 @@ fn main() {
     let mut format = CommitFormat::Pcraft;
     let mut out = "commit.pcraft".to_owned();
     let mut addr = "127.0.0.1:0".to_owned();
+    let mut store: Option<CommitStore> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -49,6 +53,19 @@ fn main() {
                     std::process::exit(2);
                 }
             },
+            "--store" => match args.next() {
+                Some(path) => match CommitStore::open(&path) {
+                    Ok(opened) => store = Some(opened),
+                    Err(error) => {
+                        eprintln!("the store did not open: {error}");
+                        std::process::exit(1);
+                    }
+                },
+                None => {
+                    eprintln!("--store needs a directory");
+                    std::process::exit(2);
+                }
+            },
             "--addr" => match args.next() {
                 Some(value) => addr = value,
                 None => {
@@ -57,7 +74,7 @@ fn main() {
                 }
             },
             other => {
-                eprintln!("unknown argument {other:?}; use --psd/--pcraft, --out PATH, --addr ADDR");
+                eprintln!("unknown argument {other:?}; use --psd/--pcraft, --out PATH, --store DIR, --addr ADDR");
                 std::process::exit(2);
             }
         }
@@ -72,6 +89,14 @@ fn main() {
         }
     };
     println!("listening ws://{}/session", host.addr());
+    if let Some(store) = &store {
+        // A restart finds the room's last commit where the previous process left it.
+        match store.latest() {
+            Ok(Some(commit)) => println!("stored version={} bytes={} digest={}", commit.version, commit.bytes.len(), commit.digest),
+            Ok(None) => println!("store empty: {}", store.dir().display()),
+            Err(error) => println!("store refused: {error}"),
+        }
+    }
     let _ = std::io::stdout().flush();
 
     for line in std::io::stdin().lock().lines() {
@@ -82,10 +107,19 @@ fn main() {
                 let _ = std::io::stdout().flush();
             }
             "commit" => match commit(&relay, &file) {
-                Ok((version, bytes)) => match std::fs::write(&out, &bytes) {
-                    Ok(()) => println!("committed version={version} bytes={} file={out}", bytes.len()),
-                    Err(error) => eprintln!("the commit did not reach the cabinet's storage: {error}"),
-                },
+                Ok((version, bytes)) => {
+                    if let Some(store) = &store {
+                        // The cabinet keeps the file the sink produced; a restart serves this one.
+                        match store.store(format, version, &bytes) {
+                            Ok(commit) => println!("stored version={} bytes={}", commit.version, commit.bytes.len()),
+                            Err(error) => eprintln!("the commit did not reach the cabinet's store: {error}"),
+                        }
+                    }
+                    match std::fs::write(&out, &bytes) {
+                        Ok(()) => println!("committed version={version} bytes={} file={out}", bytes.len()),
+                        Err(error) => eprintln!("the commit did not reach the cabinet's storage: {error}"),
+                    }
+                }
                 Err(error) => eprintln!("the room did not commit: {error}"),
             },
             "stop" => break,

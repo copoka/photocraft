@@ -15,6 +15,7 @@ mod channels;
 mod cmyk_channel_mixer;
 mod cmyk_composite_export;
 mod cmyk_export;
+mod collab_cabinet;
 mod collab_codec;
 mod collab_commit;
 mod collab_host;

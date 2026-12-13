@@ -87,6 +87,10 @@ craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.
 # Self-contained nightly profile isolation, launch protocol, and security fence.
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "796cefcc240b4eb2045e378ad56a747105317f18" }
 thiserror = "2"
+# The cabinet's TLS front door (`crates/io/src/collab_cabinet.rs`). `ring` is the provider the
+# workspace already builds through rustls; naming the crate adds no dependency to the graph and
+# no second crypto stack. Native only: the web build never links it.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive", "env"] }

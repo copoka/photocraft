@@ -52,6 +52,7 @@ craft-crs = { workspace = true }
 craft-xml = { workspace = true }
 thiserror = { workspace = true }
 ttf-parser = "0.25.1"
+serde = { workspace = true }
 serde_json = { workspace = true }
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 # pdn.rs inflates Paint.NET's gzip pixel chunks.
@@ -68,6 +69,9 @@ craft-pdf = { workspace = true }
 # Editable PDF import (pdf_editable.rs): craft-pdf's Device trait uses kurbo paths and transforms.
 # This is the same kurbo 0.13 that craft-pdf already links; naming it adds no crate to the graph.
 kurbo = { version = "0.13", optional = true }
+# The cabinet's TLS front door (collab_cabinet.rs): rustls over the ring provider the workspace
+# already links. Server side only, so the web build never sees it.
+rustls = { workspace = true }
 
 [dev-dependencies]
 lopdf = { version = "0.38", default-features = false }
@@ -76,6 +80,8 @@ crc32fast = "1.5"
 craft-affinity = { workspace = true, features = ["synth"] }
 flate2 = { workspace = true }
 craft-psd = { workspace = true, features = ["testgen"] }
+# The front-door case dials the TLS listener with the client half of the same provider.
+rustls = { workspace = true }
 photocraft-raw = { workspace = true, features = ["testgen"] }
 photocraft-testkit = { workspace = true }
 proptest = { workspace = true }

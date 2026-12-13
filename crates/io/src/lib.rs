@@ -42,6 +42,10 @@ pub mod asl_map;
 pub mod blocks;
 pub mod camera_raw_xmp;
 mod channel_map;
+/// The cabinet's side of a live room (TLS front door, signed identity, commit storage). It is a
+/// server process: the web build never links the TLS half.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod collab_cabinet;
 pub mod collab_codec;
 pub mod collab_commit;
 pub mod comps_map;
