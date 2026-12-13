@@ -13,6 +13,11 @@ photocraft-color = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-geom = { workspace = true }
 photocraft-raster = { workspace = true }
+# RFC-0020's replicated text: `craft_crdt::CrdtTexts` behind the shared `craft_live::Texts`
+# boundary. The text layer's string travels as `TextOp`s from the shared engine, not as a second,
+# app-local sequence; the structural delta only carries the non-text fields and the transport.
+craft-live = { workspace = true }
+craft-crdt = { workspace = true }
 # Pure-Rust zstd (the `.pcraft` tile codec's dependency family): encodes a stroke's patch and
 # builds for wasm32 without a C toolchain.
 ruzstd = "0.9.1"

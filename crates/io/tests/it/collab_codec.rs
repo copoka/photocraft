@@ -122,6 +122,12 @@ fn a_cyrillic_text_step_travels_through_real_pcraft_bytes() {
     let wire = WireChanges::from_change_set_with(&change, &mut codec).expect("the format codec carries the text step");
     let decoded = wire.into_change_set_with(&mut codec).expect("the bytes decode");
     assert_eq!(decoded.structure, change.structure, "the Cyrillic text survives the .pcraft codec");
+    // The codec is the server's half; the shared `craft_live::Texts` engine is the oracle for what
+    // it decoded. The op log in the bytes must re-render the exact string through the engine.
+    let StructuralDelta::Text { edit: Some(edit), .. } = &decoded.structure[0] else {
+        panic!("the decoded text step carries its shared op log");
+    };
+    assert_eq!(edit.render().expect("the shared engine renders the decoded log"), "Привет, мир");
 
     let mut replica = before.clone();
     apply(&mut replica, &decoded).expect("the decoded text step applies");

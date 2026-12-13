@@ -24,6 +24,7 @@ use photocraft_raster::Surface;
 use crate::delta::{ApplyError, DiffError};
 use crate::ids::{Part, TileAddr};
 use crate::props::{PropertyKind, PropertySide, order_of};
+use crate::text::TextEdit;
 
 /// One structural change. Every variant names the state before the operation so the server can
 /// refuse it when another actor got there first, and the state after it so a redelivery is a
@@ -43,11 +44,18 @@ pub enum StructuralDelta {
     /// A smart object's source, transform, filters or rendered cache changed.
     Smart { layer: LayerId, before: Box<SmartObject>, after: Box<SmartObject> },
     /// A text layer's content changed (typing, styling, a transform on the glyphs, the PSD `TySh`
-    /// block). It travels whole like a [`Self::Smart`] object: the cache is derived from these
-    /// fields and the receiver shows it without re-rasterising. A text edit changes neither the
-    /// layer's kind nor its pixels, so without this delta the change never left the author's
-    /// replica — the same accident that would have dropped a Cyrillic caption on the wire.
-    Text { layer: LayerId, before: Box<TextLayer>, after: Box<TextLayer> },
+    /// block). The rasterised cache is derived from these fields and the receiver shows it without
+    /// re-rasterising. A text edit changes neither the layer's kind nor its pixels, so without this
+    /// delta the change never left the author's replica — the same accident that would have dropped
+    /// a Cyrillic caption on the wire.
+    ///
+    /// The string itself is the shared `craft_live::Texts` text: `edit` carries the
+    /// [`crate::text::TextOp`] log the author applied to the base, and applying the delta re-renders
+    /// it through [`crate::text::TextStore`]. `before`/`after` still ride along because the styling
+    /// fields and the rasterised cache are the structural half of the change, and the local
+    /// `photocraft_io::collab_codec` encodes both. A delta produced by an older peer carries no
+    /// edit; it applies as the whole-string step it was.
+    Text { layer: LayerId, before: Box<TextLayer>, after: Box<TextLayer>, edit: Option<TextEdit> },
     /// The layer's content kind changed (for example Raster → Smart Object), so the old surface
     /// and the new one are not the same part.
     Content { layer: LayerId, before: Box<LayerContent>, after: Box<LayerContent> },
@@ -118,8 +126,14 @@ fn same_f32(a: f32, b: f32) -> bool {
 /// separate passes hold different cache tiles, and that is not a change to synchronise. The delta
 /// still carries the author's cache so the receiver can show it before its own render runs.
 fn same_text_fields(a: &TextLayer, b: &TextLayer) -> bool {
-    a.text == b.text
-        && a.font_family == b.font_family
+    a.text == b.text && same_text_style(a, b)
+}
+
+/// The same comparison without the string: the styling fields, the transform, the PSD block and
+/// the rasterised cache's inputs. A text delta may merge into a string another actor changed, but
+/// a styling field it did not see must still refuse the step.
+fn same_text_style(a: &TextLayer, b: &TextLayer) -> bool {
+    a.font_family == b.font_family
         && same_f32(a.size_pt, b.size_pt)
         && a.color == b.color
         && a.transform == b.transform
@@ -223,9 +237,10 @@ pub(crate) fn diff(before: &Document, after: &Document) -> Result<Vec<Structural
             }
             // A text edit keeps the layer's kind: typing changes `LayerContent::Text` in place,
             // so the discriminant test below would never see it. Compare the text fields and send
-            // the layer whole; the cache travels with it.
+            // the layer whole; the string's edit log comes from the shared `Texts` path.
             (LayerContent::Text(a), LayerContent::Text(b)) if !same_text_fields(a, b) => {
-                out.push(StructuralDelta::Text { layer: old.id, before: Box::new(a.clone()), after: Box::new(b.clone()) });
+                let edit = (a.text != b.text).then(|| TextEdit::replace(&a.text, &b.text));
+                out.push(StructuralDelta::Text { layer: old.id, before: Box::new(a.clone()), after: Box::new(b.clone()), edit });
             }
             (a, b) if std::mem::discriminant(a) != std::mem::discriminant(b) => {
                 out.push(StructuralDelta::Content { layer: old.id, before: Box::new(a.clone()), after: Box::new(b.clone()) });
@@ -285,7 +300,7 @@ pub(crate) fn apply(doc: &mut Document, delta: &StructuralDelta) -> Result<(), A
         }
         StructuralDelta::Mask { layer, before, after } => apply_mask(doc, *layer, before, after),
         StructuralDelta::Smart { layer, before, after } => apply_smart(doc, *layer, before, after),
-        StructuralDelta::Text { layer, before, after } => apply_text(doc, *layer, before, after),
+        StructuralDelta::Text { layer, before, after, edit } => apply_text(doc, *layer, before, after, edit.as_ref()),
         StructuralDelta::Content { layer, before, after } => apply_content(doc, *layer, before, after),
     }
 }
@@ -500,7 +515,7 @@ fn apply_smart(doc: &mut Document, layer: LayerId, before: &SmartObject, after: 
     Ok(())
 }
 
-fn apply_text(doc: &mut Document, layer: LayerId, before: &TextLayer, after: &TextLayer) -> Result<(), ApplyError> {
+fn apply_text(doc: &mut Document, layer: LayerId, before: &TextLayer, after: &TextLayer, edit: Option<&TextEdit>) -> Result<(), ApplyError> {
     let current = doc.layer(layer).ok_or(ApplyError::NoLayer(layer))?;
     let LayerContent::Text(current) = &current.content else {
         return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
@@ -508,10 +523,36 @@ fn apply_text(doc: &mut Document, layer: LayerId, before: &TextLayer, after: &Te
     if same_text_fields(current, after) {
         return Ok(());
     }
-    if !same_text_fields(current, before) {
+    // The styling half is still a whole-value step: a field the author did not see refuses the
+    // delta instead of being overwritten. The string is the shared text contract's business.
+    if !same_text_style(current, before) {
         return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
     }
-    doc.layer_mut(layer).ok_or(ApplyError::NoLayer(layer))?.content = LayerContent::Text(after.clone());
+    let text = if current.text == before.text {
+        match edit {
+            // Re-render the author's operation log through the shared engine. The result must be
+            // the `after` the author sent; a codec or engine mismatch refuses rather than writing
+            // a string the author never saw.
+            Some(edit) => {
+                let rendered = edit.render().map_err(|_| ApplyError::PropertyConflict { layer, property: PropertyKind::Text })?;
+                if rendered != after.text {
+                    return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
+                }
+                rendered
+            }
+            None => after.text.clone(),
+        }
+    } else if current.text == after.text {
+        after.text.clone()
+    } else {
+        // The replica holds a third string. Merging it here would need the session's persistent
+        // text store; without one the conservative step is a refusal the author retries against
+        // the document as it now reads (ADR-0010 §3). A repeated delivery still lands above.
+        return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
+    };
+    let mut next = after.clone();
+    next.text = text;
+    doc.layer_mut(layer).ok_or(ApplyError::NoLayer(layer))?.content = LayerContent::Text(next);
     Ok(())
 }
 
@@ -607,7 +648,7 @@ impl StructuralStep {
                     None => false,
                 }
             }
-            (StructuralDelta::Text { layer, before, after }, side) => {
+            (StructuralDelta::Text { layer, before, after, .. }, side) => {
                 let expected = if side == PropertySide::Before { before } else { after };
                 match doc.layer(*layer) {
                     Some(current) => match &current.content {
@@ -644,7 +685,9 @@ impl StructuralStep {
             }
             StructuralDelta::Mask { layer, before, after } => StructuralDelta::Mask { layer: *layer, before: after.clone(), after: before.clone() },
             StructuralDelta::Smart { layer, before, after } => StructuralDelta::Smart { layer: *layer, before: after.clone(), after: before.clone() },
-            StructuralDelta::Text { layer, before, after } => StructuralDelta::Text { layer: *layer, before: after.clone(), after: before.clone() },
+            StructuralDelta::Text { layer, before, after, .. } => {
+                StructuralDelta::Text { layer: *layer, before: after.clone(), after: before.clone(), edit: None }
+            }
             StructuralDelta::Content { layer, before, after } => StructuralDelta::Content { layer: *layer, before: after.clone(), after: before.clone() },
         })
     }

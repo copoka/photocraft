@@ -18,7 +18,7 @@
 //! out of it. The name carrier is enough for the structural payloads v1 defines; a production
 //! sidecar can replace it without changing the adapter's contract.
 
-use photocraft_collab_adapter::{DocumentCodec, StructuralDelta};
+use photocraft_collab_adapter::{DocumentCodec, ElementId, ReplicaId, StructuralDelta, TextEdit, TextOp};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
 use photocraft_geom::Size;
@@ -68,6 +68,75 @@ fn id_of(value: &Value, key: &str) -> Option<LayerId> {
 
 fn index_of(value: &Value, key: &str) -> Option<usize> {
     value.get(key).and_then(Value::as_u64).map(|index| index as usize)
+}
+
+/// One shared `ElementId` as `[replica, counter]`. The text op log is the contract's, so the codec
+/// carries its ids rather than re-deriving them from a position.
+fn element_json(id: ElementId) -> Value {
+    json!([id.replica.0, id.counter])
+}
+
+fn element_of(value: &Value) -> Result<ElementId, String> {
+    let pair = value.as_array().ok_or_else(|| "a text element id is not a pair".to_owned())?;
+    let (Some(replica), Some(counter)) = (pair.first().and_then(Value::as_u64), pair.get(1).and_then(Value::as_u64)) else {
+        return Err("a text element id is not two numbers".to_owned());
+    };
+    Ok(ElementId { replica: ReplicaId(replica), counter })
+}
+
+fn ops_json(ops: &[TextOp]) -> Value {
+    Value::Array(
+        ops.iter()
+            .map(|op| match op {
+                TextOp::Insert { id, after, text } => json!({
+                    "insert": { "id": element_json(*id), "after": after.map(element_json), "text": text.to_string() }
+                }),
+                TextOp::Delete { id } => json!({ "delete": element_json(*id) }),
+            })
+            .collect(),
+    )
+}
+
+fn ops_of(value: &Value) -> Result<Vec<TextOp>, String> {
+    let list = value.as_array().ok_or_else(|| "the text op log is not a list".to_owned())?;
+    list.iter()
+        .map(|op| {
+            if let Some(insert) = op.get("insert") {
+                let id = element_of(insert.get("id").ok_or_else(|| "an insert has no id".to_owned())?)?;
+                let after = match insert.get("after") {
+                    Some(Value::Null) | None => None,
+                    Some(value) => Some(element_of(value)?),
+                };
+                let raw = insert.get("text").and_then(Value::as_str).ok_or_else(|| "an insert has no text".to_owned())?;
+                let mut chars = raw.chars();
+                let text = chars.next().ok_or_else(|| "an insert is empty".to_owned())?;
+                if chars.next().is_some() {
+                    return Err("an insert is not one scalar".to_owned());
+                }
+                Ok(TextOp::Insert { id, after, text })
+            } else if let Some(delete) = op.get("delete") {
+                Ok(TextOp::Delete { id: element_of(delete)? })
+            } else {
+                Err("a text op is neither an insert nor a delete".to_owned())
+            }
+        })
+        .collect()
+}
+
+fn edit_json(edit: &Option<TextEdit>) -> Value {
+    match edit {
+        Some(edit) => json!({ "base": edit.base, "ops": ops_json(&edit.ops) }),
+        None => Value::Null,
+    }
+}
+
+fn edit_of(value: Option<&Value>) -> Result<Option<TextEdit>, String> {
+    let Some(value) = value.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let base = value.get("base").and_then(Value::as_str).ok_or_else(|| "the text edit has no base".to_owned())?.to_owned();
+    let ops = ops_of(value.get("ops").ok_or_else(|| "the text edit has no op log".to_owned())?)?;
+    Ok(Some(TextEdit { base, ops }))
 }
 
 fn layer_with_mask(id: LayerId, name: &str, mask: Option<&photocraft_doc::LayerMask>) -> Layer {
@@ -137,10 +206,10 @@ impl DocumentCodec for FormatCodec {
                 doc.layers.push(layer_with_content(*layer, "smart-after", &LayerContent::Smart((**after).clone())));
                 json!({ "kind": "smart", "layer": layer.0, "before": 0, "after": 1 })
             }
-            StructuralDelta::Text { layer, before, after } => {
+            StructuralDelta::Text { layer, before, after, edit } => {
                 doc.layers.push(layer_with_content(*layer, "text-before", &LayerContent::Text((**before).clone())));
                 doc.layers.push(layer_with_content(*layer, "text-after", &LayerContent::Text((**after).clone())));
-                json!({ "kind": "text", "layer": layer.0, "before": 0, "after": 1 })
+                json!({ "kind": "text", "layer": layer.0, "before": 0, "after": 1, "edit": edit_json(edit) })
             }
             StructuralDelta::Content { layer, before, after } => {
                 doc.layers.push(layer_with_content(*layer, "content-before", before));
@@ -196,7 +265,8 @@ impl DocumentCodec for FormatCodec {
                 let (LayerContent::Text(before), LayerContent::Text(after)) = (&before.content, &after.content) else {
                     return Err("the text step layers are not text layers".to_owned());
                 };
-                Ok(StructuralDelta::Text { layer, before: Box::new(before.clone()), after: Box::new(after.clone()) })
+                let edit = edit_of(meta.get("edit"))?;
+                Ok(StructuralDelta::Text { layer, before: Box::new(before.clone()), after: Box::new(after.clone()), edit })
             }
             "content" => {
                 let (Some(before), Some(after)) = (before, after) else {

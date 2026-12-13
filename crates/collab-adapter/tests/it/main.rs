@@ -7,6 +7,7 @@ mod codec;
 mod frame;
 mod host;
 mod live;
+mod texts;
 mod transport;
 
 use photocraft_collab_adapter::{

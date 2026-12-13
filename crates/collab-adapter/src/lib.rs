@@ -113,6 +113,7 @@ pub mod seam;
 pub mod session;
 pub mod snapshot;
 pub mod structure;
+pub mod text;
 pub mod transport;
 pub mod undo;
 pub mod wire;
@@ -133,7 +134,11 @@ pub use seam::{Accepted, Delivery, Edit, Intent, Join, Peer, Presence, PresenceR
 pub use session::DocSession;
 pub use snapshot::{FailingSnapshot, Snapshot, SnapshotSink};
 pub use structure::{StructuralDelta, StructuralStep};
+pub use text::{SEED_REPLICA, TextEdit, TextStore, layer_text_id, parse_text_id, seed_ops};
 pub use transport::Link;
+// The shared RFC-0020 text contract, re-exported so a host (the codec, the server) speaks the
+// same types without naming the dependency separately.
+pub use craft_live::{DocumentId, ElementId, ReplicaId, TextId, TextOp, TextState, Texts};
 pub use undo::{Actor, ActorHistory, UndoLog, UndoRefusal, UndoStep};
 pub use wire::{ClientMsg, ServerMsg, WireChanges, WireDelivery, WireEdit, WireError};
 #[cfg(not(target_arch = "wasm32"))]

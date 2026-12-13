@@ -17,6 +17,14 @@ craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "6
 craft-font-manager = { git = "https://github.com/storytold/craft-libs", rev = "6bc55e53820ebde79ef39e9d328d7abe7f50858e", default-features = false }
 craft-tracked = { git = "https://github.com/storytold/craft-libs", rev = "6bc55e53820ebde79ef39e9d328d7abe7f50858e" }
 craft-ui-macros = { git = "https://github.com/storytold/craft-libs", rev = "6bc55e53820ebde79ef39e9d328d7abe7f50858e" }
+# RFC-0020 live-session contracts and the replicated text behind them. #8139 and #8201 are open on
+# storytold/craft-libs, so this is the ADR-0016 §3 fork pin: `copoka/craft-libs`
+# `repin/live-8139-8201`, the merge head of both. `craft-crdt` takes `craft-live` by path, so
+# pinning them at two revs would put two `craft_live` crates in the graph and break the `Texts`
+# types. These two are the only crates from the fork; every other `craft-*` stays on `storytold`
+# at `6bc55e5` above, and a re-pin to the merged commits is its own change.
+craft-live = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
+craft-crdt = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
 # internal
 photocraft-geom = { path = "crates/geom" }
 photocraft-color = { path = "crates/color" }

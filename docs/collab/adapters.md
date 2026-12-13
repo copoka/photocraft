@@ -684,11 +684,35 @@
   повреждённая или удалённая версия отказывает только себе, новейшая служит;
   легаси-стор открывается как одна версия.
 
+## Двадцать четвёртый инкремент (2026-12-13, `collab/increment24-texts`)
+
+- Пин RFC-0020: `craft-live`/`craft-crdt` — `copoka/craft-libs` `83724dbd`
+  (ADR-0016 §3; #8139/#8201 ещё open). Остальные `craft-*` остаются на
+  `storytold` `6bc55e5`; `craft-crdt` берёт `craft-live` по `path`, поэтому два
+  rev'а дали бы два `craft_live` в графе и сломали бы типы `Texts`.
+- `crates/collab-adapter/src/text.rs`: `TextStore` — `craft_crdt::CrdtTexts` за
+  общим `craft_live::Texts` (хранилище привязано к документу); `layer_text_id` =
+  `photocraft:text-layer/<id>`; детерминированный seed (`replica 0`, счётчик =
+  индекс) даёт всем репликам одинаковые id базовой строки; `TextEdit` — лог
+  операций замены с content-derived автором, поэтому повторная доставка — no-op.
+- `StructuralDelta::Text` получил `edit: Option<TextEdit>`: строка текстового
+  слоя едет логом `TextOp`, `apply_text` рендерит его через `TextStore` и
+  сверяет с `after.text`; styling-поля остаются whole-value шагом. Дельта без
+  `edit` (старый пир) применяется как раньше. `collab_codec` кодирует лог в
+  имени `.pcraft` и остаётся серверным кодеком и оракулом.
+- Conformance `tests/it/texts.rs`: join-after-restart (стор из авторитетного
+  документа + реплей шага), double-apply (документ и стор), `TextState`
+  `ops()`/`from_ops()` roundtrip; io-тест кириллицы декодирует шаг и рендерит
+  его общим движком.
+- Дальше: lock-free path требует постоянного `TextStore` в `SessionCore`/`Room`
+  (сейчас конкурентная третья строка по-прежнему `PropertyConflict`); re-pin на
+  смерженные #8139/#8201 — отдельный срез.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| Замена локального `seam`/`DocumentCodec` общим контрактом `craft-crdt`/`craft-libs#160` | контракты |
+| Замена локального `DocumentCodec` общим контрактом `craft-crdt`/`craft-libs#160` (текстовая половина — инкремент 24) | контракты |
 | Развёртывание кабинета: сертификат, ключ, каталог `CommitStore`, адрес листенера | деплой кабинета |
 
 Закрыто кодом и гейтами: production-`CommitSink` и коммиты на диске (5.41),
