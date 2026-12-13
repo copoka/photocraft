@@ -1,7 +1,7 @@
 # PhotoCraft — трассировка критериев приёмки TASK.md
 
 - Дата: 2026-12-13
-- Truth: `collab/integration` (presence-v2; код `4c825e4ab0`)
+- Truth: `collab/integration` (role-ticket; код в разделе 3)
 - Предмет: `TASK.md:101-112` — восемь критериев приёмки; каждый сверен с
   кодом и тестами truth, а не с записью ветки.
 - Обозначения: ✅ — критерий закрыт кодом и тестом; ◐ — закрыт частично,
@@ -15,7 +15,7 @@
 |---|---|---|---|
 | 1 | Два браузера правят один файл; кисти в разных слоях и в одном тайле сходятся, потерь нет | ✅ | `main.rs:106`, `browser.rs:99`, `host.rs:187`, `transport.rs:84`, server `main.rs:100` |
 | 2 | Presence: курсоры, выделение, активный слой, вьюпорт | ✅ | `seam.rs:60` (`PresenceRect`), `112` (`selection`+`viewport`), `panel.rs:15`, `browser.rs` (`two_browser_peers_publish_selection_viewport_and_cursor`), web `collab.rs` (`observe_view`/`paint_presence`), `web.rs:365` |
-| 3 | Viewer не пишет; проверка сервером | ◐ | `relay.rs:204`, `session.rs:312`, `live.rs:75`, `browser.rs:285`; роль приходит из `Join`/query, а не из тикета кабинета |
+| 3 | Viewer не пишет; проверка сервером | ✅ | роль в подписанном тикете `peer.role.expiry.mac`; дверь выдаёт её релею до первого кадра (`server.rs` `grant`), `submit`/`undo`/`commit` отказывают по ней: `live.rs` `a_granted_role_outlives_the_join_claim`, server `the_ticket_decides_the_role_and_a_viewer_cannot_write`, `an_editor_ticket_writes_and_does_not_commit` |
 | 4 | Undo одного не откатывает правки другого; работает после reconnect | ✅ | `main.rs:139,170`, `live.rs:118,155,296`, `browser.rs:243`, web `collab.rs:1043,1056` |
 | 5 | Reconnect после обрыва WS: правки не теряются | ✅ | `live.rs:95,427`, `host.rs:136`, `browser.rs:164,194` |
 | 6 | Commit — новая версия в кабинете, исходная доступна; PSD round-trip не хуже одиночного | ✅ | `collab_cabinet.rs:67,96,121,156`, `collab_host.rs:86,102`, `collab_commit.rs:30,85`, `big_psd.rs:106` |
@@ -62,25 +62,27 @@
   браузерный конверт, новая запись заменяет их вместе, версия не растёт.
   Геометрия оверлея — `web` `collab::tests::a_presence_rectangle_maps_through_the_canvas_view`.
 
-## 3. Viewer — проверка сервером есть, происхождение роли — дыра
+## 3. Viewer — роль подписана кабинетом и проверяется сервером
 
-- Локальный отказ: `session.rs:312,335,344` (`ReadOnly` до отправки);
-  `browser.rs:285` (`a_viewer_cannot_submit_or_undo`).
-- Серверный отказ: авторитетный релей проверяет роль на `submit` и `undo` —
-  `relay.rs:204` (`a_viewer_is_refused_before_the_edit_leaves_the_process_and_by_the_relay`,
-  `live.rs:75`), коммит — только owner (`relay.rs:161`, `codec.rs:296`).
-  Кабинетный листенер — тот же `RelayService` (`crates/collab-server/src/server.rs`),
-  отдельной проверки роли в двери нет.
-- Дыра: роль объявляет клиент в `Join` (`wire.rs:236`, `relay.rs:171-181`);
-  веб-приложение берёт её из query `role` (`apps/photocraft-web/src/collab.rs:66-111`).
-  Тикет кабинета подписывает только `room/peer/expiry`
-  (`crates/io/src/collab_cabinet.rs:223,268`) — подмена `?role=owner` даёт
-  право писать и коммитить. Серверная проверка защищает от viewer'а, который
-  сам себе не поднял роль, но не от изменённого URL.
-- Следующий инкремент `photocraft-role-ticket`: положить роль в подписанный
-  тикет (или отдавать её кабинету по peer'у) и брать роль на двери из
-  `SignedIdentity`, а не из `Join`/query; тест — тикет viewer'а с `role=owner`
-  в query получает `ReadOnly`/`403`.
+- Роль в тикете: `crates/io/src/collab_cabinet.rs` — `peer.role.expiry.mac`,
+  keyed BLAKE3 по `room`, `peer`, `role`, `expiry` (домен
+  `photocraft-identity-2`); `SignedIdentity { peer, role, expires }`. Подмена
+  `viewer` на `owner` в строке тикета — `Forgery`
+  (`collab_cabinet.rs` `only_a_signed_ticket_names_a_participant`).
+- Дверь: `crates/collab-server/src/server.rs` берёт роль из `SignedIdentity` и
+  до первого кадра отдаёт её релею (`MockRelay::grant`), поэтому join с
+  `role: Owner` от viewer'а записывает в комнату `Viewer`; `TlsFront` передаёт
+  проверенный head дальше без правки, роль переживает хоп.
+- Каналы записи: tile delta и undo — `submit` (`relay.rs` `may_edit`),
+  commit — `may_commit` (owner); отказы `ReadOnly`/`NotOwner`. Клиентская
+  половина (`session.rs`, `browser_session.rs`) принимает роль из ответа
+  `Joined`, а не из своего запроса; веб-страница использует `role=` только как
+  заявку и гейтит коммит по выданной роли (`collab.rs` `commit_here`).
+- Тесты: `live.rs` `a_granted_role_outlives_the_join_claim` (grant сильнее
+  заявки, реплика принимает ответ), server
+  `the_ticket_decides_the_role_and_a_viewer_cannot_write` (viewer-тикет с
+  заявкой owner: join, submit, undo, commit — отказ, версия 0),
+  `an_editor_ticket_writes_and_does_not_commit`.
 
 ## 4. Per-user undo после reconnect
 
@@ -198,10 +200,8 @@
 
 ## Следующие инкременты из трассировки
 
-1. `photocraft-role-ticket` — роль в подписанном тикете кабинета; дверь
-   берёт её из `SignedIdentity`, `?role=` больше не авторитет.
-2. `photocraft-browser-acceptance` — Playwright по Chromium/Firefox/WebKit,
+1. `photocraft-browser-acceptance` — Playwright по Chromium/Firefox/WebKit,
    кириллица через composition, мобильный viewport; кириллический текстовый
    слой в `collab_host`.
-3. (Опционально) `photocraft-commit-history` — хранить несколько версий
+2. (Опционально) `photocraft-commit-history` — хранить несколько версий
    коммита, если кабинету нужна история, а не последняя версия.

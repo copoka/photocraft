@@ -559,8 +559,9 @@
   и digest сверяются до выдачи. `drain(format, version, file)` забирает
   ожидающий файл из `CommitFile` под версией из `CommitReceipt` — релей после
   рестарта отдаёт последний коммит.
-- `CabinetKey` — подпись идентичности участника: тикет `peer.expiry.mac`,
-  keyed BLAKE3 по `room`, `peer` и `expiry`; `identity_of_target` отвечает
+- `CabinetKey` — подпись идентичности участника: тикет `peer.role.expiry.mac`
+  (роль добавлена двадцать вторым инкрементом), keyed BLAKE3 по `room`, `peer`,
+  `role` и `expiry`; `identity_of_target` отвечает
   `Unsigned` на голый `?peer=`, `Forgery` на другую комнату, другой ключ,
   правку имени или срока, `Expired` по часам. Ключ redacted в `Debug`, в
   ошибках и в URL его нет; имя проверяется тем же узким правилом, что у
@@ -568,7 +569,8 @@
 - `TlsFront` — TLS-листенер перед плоским сокетом релея: сертификат и ключ
   читаются один раз на старте (плохая пара — отказ старта, не первого
   клиента), rustls (`ring`, уже в графе зависимостей) терминирует соединение,
-  тикет проверяется, и релею уходит head только с `?peer=<verified>`; голое
+  тикет проверяется, и релею уходит проверенный head без правки (тикет
+  сохраняется, чтобы дверь релея прочла из него и пира, и роль); голое
   имя, чужой и истёкший тикет получают `403` и до релея не доходят. После head
   дверь — байтовая труба; одна TLS-половина обслуживает оба направления через
   короткий read-таймаут с `yield` (rustls переживает повтор чтения).
@@ -593,7 +595,7 @@
   `accept_head` завершает upgrade уже прочитанного head (так хост отвечает
   plain-HTTP до апгрейда). `door` маршрутизирует `/healthz`, `/metrics` и
   upgrade; всё остальное — `404`.
-- Тикет кабинета (`CabinetKey::identity_of_target`, формат `peer.expiry.mac` из
+- Тикет кабинета (`CabinetKey::identity_of_target`, формат `peer.role.expiry.mac` из
   `photocraft_io::collab_cabinet`) проверяется **до** upgrade: голый `?peer=`,
   просроченный и чужой тикет получают `403` до `101`; ответ — фиксированная
   фраза, target и тикет в тело не попадают (`Malformed` печатает префикс
@@ -633,6 +635,33 @@
   `collab::tests::a_presence_rectangle_maps_through_the_canvas_view` (геометрия
   оверлея). Гейт: адаптер 120/120, сервер 8/8, web 45/45; clippy adapter/server
   `-D warnings` чисто, wasm32 check/clippy web без новых замечаний, fmt чисто.
+
+## Двадцать второй инкремент (2026-12-13, `collab/role-ticket`)
+
+- Роль переехала в подписанный тикет: `CabinetKey::{issue,target}` берут
+  `Role`, формат `peer.role.expiry.mac` (домен `photocraft-identity-2`),
+  `SignedIdentity` несёт `role`. Роль — часть MAC, поэтому `viewer→owner` в
+  строке тикета это `Forgery`, а не повышение прав; старый трёхчастный тикет —
+  `Malformed` (срок жизни тикета секунды, миграции не нужно).
+- Авторитет роли — релей, а не клиент: `MockRelay::grant(peer, role)` пишет её
+  в комнату; `MockClient::join` отвечает выданной ролью, а заявку `Join.role`
+  использует только когда гранта нет (процессный double конформанса).
+  `DocSession`/`BrowserSession` принимают роль из ответа (`set_role`), их
+  локальные гейты и панель участников показывают выданное, а не заявленное.
+- Дверь листенера выдаёт грант из `SignedIdentity` до `RelayService::serve`,
+  поэтому tile delta, undo (тоже `submit`) и commit проверяются на сервере по
+  тикету. `TlsFront` больше не переписывает head до `?peer=`: проверенный head
+  идёт дальше как есть, иначе роль терялась на хопе (и листенер за дверью
+  отвечал бы `403` без тикета).
+- `wire::ServerMsg::Joined` получил `role`; `Join` (seam) — тоже. В браузерной
+  странице `?role=` остаётся заявкой join'а: `commit_here` гейтит коммит по
+  выданной роли и говорит хосту причину, не отправляя запрос.
+- Тесты: `live.rs` `a_granted_role_outlives_the_join_claim`; сервер
+  `the_ticket_decides_the_role_and_a_viewer_cannot_write` (viewer-тикет,
+  заявка owner: join → `Viewer`, submit/undo → `ReadOnly`, commit → `NotOwner`,
+  head 0) и `an_editor_ticket_writes_and_does_not_commit`; io
+  `only_a_signed_ticket_names_a_participant` (роль под MAC),
+  `the_front_door_hands_the_relay_only_a_verified_peer` (head без правки).
 
 ## Что осталось до Phase 1 (по возрастанию цены)
 

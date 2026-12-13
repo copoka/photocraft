@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.48 — 2026-12-13 — инкремент 22: роль подписана в тикете, дверь выдаёт её релею
+
+- `crates/io/src/collab_cabinet.rs`: тикет `peer.role.expiry.mac` (домен
+  `photocraft-identity-2`, MAC по `room/peer/role/expiry`); `SignedIdentity`
+  несёт `role`. Подмена `viewer→owner` в тикете — `Forgery`, старый формат —
+  `Malformed`. `TlsFront` передаёт проверенный head дальше без правки: иначе
+  роль терялась на хопе.
+- `crates/collab-adapter`: `MockRelay::grant(peer, role)` — грант авторитетен,
+  `MockClient::join` отвечает выданной ролью (заявка `Join.role` работает
+  только без гранта, т.е. в процессном double); `Join` и
+  `wire::ServerMsg::Joined` несут `role`; `DocSession`/`BrowserSession`
+  принимают роль из ответа (`SessionCore::set_role`), локальные гейты и панель
+  показывают выданное.
+- `crates/collab-server`: дверь берёт роль из `SignedIdentity` и делает
+  `grant` **до** первого кадра, поэтому tile delta, undo (это `submit`) и
+  commit проверяются на сервере по тикету; `Server::url` берёт `Role`.
+- `apps/photocraft-web`: `?role=` — только заявка join'а; `commit_here` гейтит
+  коммит по выданной роли и сообщает хосту причину, не отправляя запрос.
+- Тесты: `live.rs` `a_granted_role_outlives_the_join_claim`; сервер
+  `the_ticket_decides_the_role_and_a_viewer_cannot_write` (viewer-тикет +
+  заявка owner → join `Viewer`, submit/undo `ReadOnly`, commit `NotOwner`,
+  head 0), `an_editor_ticket_writes_and_does_not_commit`; io — роль под MAC и
+  head без правки на двери. `acceptance.md`: критерий 3 → ✅.
+- Гейт `agents`: адаптер 105 it + 16 unit, сервер 8/8, io collab 11/11, web
+  45/45; clippy adapter/server `--all-targets -- -D warnings`, wasm32 check
+  web+server, `cargo xtask layers` 31/31, fmt — чисто (старые
+  `preset_bridge`/`ui-egui` warnings не в счёт).
+- Дрейф `origin/main` `f58d30c047` — предок truth, конфликтов нет; `.github`,
+  пин и #16984/#16985/#21782 не трогались. Дальше — `photocraft-browser-acceptance`.
+
 ## 5.47 — 2026-12-13 — инкремент 21: presence-v2 — selection, viewport и курсор в браузере
 
 - `crates/collab-adapter`: `Presence` расширен `selection`/`viewport`
@@ -1291,21 +1321,18 @@
 
 ## Next session
 
-Truth `collab/integration` несёт `collab/presence-v2` `4c825e4ab0` и запись
-5.47 (selection/viewport/курсор, оверлей, тесты на два браузера). `.github`
-побайтно `fork/main`; пин и PR #16984/#16985/#21782 не менялись. Гейты:
-presence-v2 — 5.47 (адаптер 120/120, сервер 8/8, web 45/45, clippy/wasm/fmt).
+Truth `collab/integration` несёт инкременты 21–22 (presence-v2 `4c825e4ab0`,
+запись 5.48) и `docs/collab/acceptance.md` с шестью ✅ из восьми. `.github`
+побайтно `fork/main`; пин и PR #16984/#16985/#21782 не менялись. Гейт
+role-ticket — 5.48 (адаптер 105 it + 16 unit, сервер 8/8, io 11/11, web 45/45,
+clippy/layers/wasm/fmt).
 
-0. `photocraft-role-ticket` — роль в подписанном тикете кабинета; дверь берёт
-   её из `SignedIdentity`, `?role=` больше не авторитет. Это последняя
-   частичная дыра приёмки после presence-v2.
 1. `photocraft-browser-acceptance` — Playwright Chromium/Firefox/WebKit,
    кириллица через composition, мобильный viewport; кириллический текстовый
-   слой в `collab_host`.
+   слой в `collab_host`. Закрывает последний ◐ приёмки (критерий 8).
 2. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34) и
    кодек коммита (5.41) остаются источником для серверной реализации.
 3. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка. На 2026-12-13
    `origin/main` `f58d30c047` — предок truth, дрейфа нет.
-
