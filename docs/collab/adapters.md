@@ -1,8 +1,8 @@
 # PhotoCraft adapter to RFC-0020 — plan and increments
 
-- Дата: 2026-11-25 (обновлено 2026-12-13: двадцать инкрементов в truth —
+- Дата: 2026-11-25 (обновлено 2026-12-13: двадцать один инкремент в truth —
   пиксели/маски, свойства и структура, шов сессии, кадр, конверт, WebSocket,
-  снапшот, codec, commit, сторона кабинета и кабинетный листенер)
+  снапшот, codec, commit, сторона кабинета, кабинетный листенер и presence-v2)
 - Ветка: truth `collab/integration` (инкременты — отдельные ветки `collab/*`
   и `fork/collab/integration-main-candidate` FF; PR #16984/#16985 — артефакты
   «под клик», стоят на `fork/main` 13520900d0)
@@ -613,6 +613,26 @@
   эха; пробы без тикета; лимит соединений отказывает `503`, а держатель слота
   продолжает писать; кадр сверх лимита закрывает соединение; молчащий пир
   переживает head-timeout.
+
+## Двадцать первый инкремент (2026-12-13, `collab/presence-v2` `4c825e4ab0`)
+
+- `seam::Presence` расширен до `{ layer, cursor, selection, viewport }`;
+  `PresenceRect` — bounding box в пикселях документа (ADR-0006: 2 KiB, значит
+  прямоугольник, а не маска). Новые поля `#[serde(default)]`, старый кадр
+  `{layer,cursor}` читается; `Participant` и `ParticipantsPanel` показывают все
+  поля, `Presence::{new,with_selection,with_viewport}` — конструкторы.
+- Браузерный `Lane`: `observe_view` получает выделение
+  (`known_solid_selection`/`content_bounds`), видимый прямоугольник
+  (`CanvasView::visible`) и курсор (`to_doc`); публикация коалесцируется,
+  смена слоя уходит сразу, остальное не чаще 10 Гц, после reconnect позиция
+  публикуется заново. `paint_presence` рисует чужие viewport/выделение/курсор
+  и метку на Foreground-слое; цвет пира стабилен по id.
+- Тесты: `browser.rs`
+  `two_browser_peers_publish_selection_viewport_and_cursor` (два
+  browser-автомата, latest-wins по всем полям, версия не растёт) и web
+  `collab::tests::a_presence_rectangle_maps_through_the_canvas_view` (геометрия
+  оверлея). Гейт: адаптер 120/120, сервер 8/8, web 45/45; clippy adapter/server
+  `-D warnings` чисто, wasm32 check/clippy web без новых замечаний, fmt чисто.
 
 ## Что осталось до Phase 1 (по возрастанию цены)
 

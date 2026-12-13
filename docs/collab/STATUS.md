@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.47 — 2026-12-13 — инкремент 21: presence-v2 — selection, viewport и курсор в браузере
+
+- `crates/collab-adapter`: `Presence` расширен `selection`/`viewport`
+  (`PresenceRect` — bounding box в пикселях документа; `#[serde(default)]`,
+  старый кадр `{layer,cursor}` читается); `Participant`/`ParticipantsPanel`
+  показывают все поля, `is_idle` учитывает их.
+- `apps/photocraft-web`: `Lane::observe_view` читает выделение, видимый
+  прямоугольник (`CanvasView::visible`) и курсор (`pointer.hover_pos`→`to_doc`);
+  публикация коалесцируется (слой сразу, остальное ≤10 Гц, ADR-0006), после
+  reconnect — заново; `Lane::paint_presence` рисует чужие
+  viewport/выделение/курсор/метку на Foreground-слое.
+- Тесты: `browser.rs` `two_browser_peers_publish_selection_viewport_and_cursor`
+  (два browser-автомата, latest-wins по всем полям, версия не растёт); web
+  `collab::tests::a_presence_rectangle_maps_through_the_canvas_view` (геометрия
+  оверлея). `acceptance.md`: критерий 2 переведён в ✅, presence-v2 убран из
+  списка следующих инкрементов.
+- Гейт `agents` (head `4c825e4ab0`): адаптер **120/120** (16 unit + 104 it),
+  сервер **8/8** (2 + 6), web **45/45**, 0 failed; clippy adapter/server
+  `--all-targets -- -D warnings` чисто; wasm32 check/clippy `photocraft-web
+  --features collab` без новых замечаний (старые `preset_bridge`/`ui-egui`);
+  `cargo fmt --all --check` чисто.
+- Код presence-v2 — `collab/presence-v2` `4c825e4ab0`; `.github`, пин и
+  #16984/#16985/#21782 не трогались. Дальше — `photocraft-role-ticket`, затем
+  `photocraft-browser-acceptance` и общий контракт (Next session §1).
+
 ## 5.46 — 2026-12-13 — приёмка TASK §101-112 трассирована; 5/8 закрыто, 3 дыры названы инкрементами
 
 - `docs/collab/acceptance.md` (новый, truth): восемь критериев TASK §101-112
@@ -1266,27 +1291,21 @@
 
 ## Next session
 
-Truth `collab/integration` `3f932cacf0` + docs-коммит (2026-12-13): `docs/collab`
-теперь здесь (5.45), источник — ветка `collab/docs-truth`. Ветки
-`collab/cabinet-side` (`c77e1e8974`) и `collab/server-listener` (`3f932cacf0`) —
-сторона кабинета (5.42) и кабинетный листенер (5.44). `.github` побайтно
-`fork/main`. Гейты: инкремента 17 — 5.40, commit-хоста — 5.41, кабинета — 5.42,
-inc19 с пином i18n — 5.43 (23372/23373), листенера — 5.44 (23380/23381, 1
-`mcp_wait`-память; крейт листенера 8/8, адаптер 119/119), docs-коммита — 5.45
-(адаптер 119/119, сервер 8/8, clippy/layers/fmt чисто).
+Truth `collab/integration` несёт `collab/presence-v2` `4c825e4ab0` и запись
+5.47 (selection/viewport/курсор, оверлей, тесты на два браузера). `.github`
+побайтно `fork/main`; пин и PR #16984/#16985/#21782 не менялись. Гейты:
+presence-v2 — 5.47 (адаптер 120/120, сервер 8/8, web 45/45, clippy/wasm/fmt).
 
-0. Сторона кабинета и листенер закрыты кодом: `photocraft_io::collab_cabinet` —
-   `CommitStore` (файл на диске, рестарт отдаёт последний коммит, `Corrupt` на
-   повреждённом сторе), `CabinetKey` (подписанный тикет вместо голого `?peer=`)
-   и `TlsFront` (rustls `ring`, `403` до релея); `photocraft-collab-server` —
-   TCP-листенер одной комнаты с той же проверкой тикета до upgrade, `/healthz`/
-   `/metrics` без тикета и лимитами. Развёртывание — сертификат, ключ, каталог
-   стора и адрес листенера — остаётся у деплоя кабинета, не у кода.
-1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
+0. `photocraft-role-ticket` — роль в подписанном тикете кабинета; дверь берёт
+   её из `SignedIdentity`, `?role=` больше не авторитет. Это последняя
+   частичная дыра приёмки после presence-v2.
+1. `photocraft-browser-acceptance` — Playwright Chromium/Firefox/WebKit,
+   кириллица через composition, мобильный viewport; кириллический текстовый
+   слой в `collab_host`.
+2. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34) и
-   кодек коммита (5.41) остаются источником для серверной реализации. Замеры §2
-   (5.22) не повторять.
-2. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
+   кодек коммита (5.41) остаются источником для серверной реализации.
+3. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка. На 2026-12-13
    `origin/main` `f58d30c047` — предок truth, дрейфа нет.
 
