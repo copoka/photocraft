@@ -12,15 +12,16 @@
 //! It is env-gated rather than `#[ignore]`d: the acceptance measurement runs when the operator
 //! sets `CRAFT_BIG_PSD=1`, and a normal `cargo test` returns at once and says it skipped.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::common::assert_docs_eq;
 use craft_psd::PsdFile;
-use photocraft_collab_adapter::{Actor, CommitReceipt, CommitSink, DocSession, MockRelay, Role, Session, diff};
+use photocraft_collab_adapter::{Actor, DocSession, Role, Session, diff};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer};
 use photocraft_geom::{Rect, Size, TileCoord};
+use photocraft_io::collab_commit::{CommitFormat, relay_with_commit};
 
 /// The canvas edge. 10 000² is 100 megapixels; three layers make the room 300.
 const SIDE: u32 = 10_000;
@@ -65,25 +66,6 @@ fn pixel(doc: &Document, layer: usize, x: i32, y: i32) -> [u8; 4] {
 
 fn same(a: &Document, b: &Document) -> bool {
     diff(a, b).expect("the documents are readable").is_empty()
-}
-
-/// The commit seam's PSD half: serialise the relay's authoritative document with the real writer
-/// and keep the bytes, exactly as the cabinet host will.
-struct PsdSink {
-    saved: Arc<Mutex<Option<Vec<u8>>>>,
-    spent: Arc<Mutex<Option<Duration>>>,
-}
-
-impl CommitSink for PsdSink {
-    fn commit(&mut self, doc: &Document, version: u64) -> Result<CommitReceipt, String> {
-        let started = Instant::now();
-        let out = photocraft_io::export(doc, "commit.psd", &photocraft_io::ExportOptions::default()).map_err(|error| error.to_string())?;
-        let spent = started.elapsed();
-        let size = out.bytes.len() as u64;
-        *self.saved.lock().map_err(|_| "the test sink was poisoned".to_owned())? = Some(out.bytes);
-        *self.spent.lock().map_err(|_| "the test sink was poisoned".to_owned())? = Some(spent);
-        Ok(CommitReceipt { version, bytes: size })
-    }
 }
 
 /// A digest of the composited image: every stored tile of the RGBA8 render, sorted by coordinate,
@@ -145,9 +127,7 @@ fn a_hundred_megapixel_psd_opens_edits_commits_and_reopens() {
 
     // The room is authoritative for this document. Two peers join from it instead of replaying a
     // journal, the snapshot path RFC-0020 describes.
-    let saved = Arc::new(Mutex::new(None));
-    let spent = Arc::new(Mutex::new(None));
-    let relay = MockRelay::with_commit(opened, Box::new(PsdSink { saved: Arc::clone(&saved), spent: Arc::clone(&spent) }));
+    let (relay, file) = relay_with_commit(opened, CommitFormat::Psd);
 
     let join_started = Instant::now();
     let mut alice = DocSession::attach("alice", Actor(1), Role::Owner, 64, Box::new(relay.connect("alice"))).expect("alice joins");
@@ -184,7 +164,7 @@ fn a_hundred_megapixel_psd_opens_edits_commits_and_reopens() {
     let commit = commit_started.elapsed();
     assert_eq!(receipt.version, relay.head());
     let psd_started = Instant::now();
-    let bytes = saved.lock().expect("the sink").take().expect("the sink wrote the file");
+    let bytes = file.take().expect("the sink").expect("the sink wrote the file");
     let psd_ready = psd_started.elapsed();
     assert_eq!(receipt.bytes, bytes.len() as u64);
 

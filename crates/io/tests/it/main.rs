@@ -17,6 +17,7 @@ mod cmyk_composite_export;
 mod cmyk_export;
 mod collab_codec;
 mod collab_commit;
+mod collab_host;
 mod color;
 mod common;
 mod composite;

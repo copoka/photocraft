@@ -43,6 +43,7 @@ pub mod blocks;
 pub mod camera_raw_xmp;
 mod channel_map;
 pub mod collab_codec;
+pub mod collab_commit;
 pub mod comps_map;
 pub mod doc_path;
 pub mod effects_map;

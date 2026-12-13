@@ -7,24 +7,11 @@
 
 use std::sync::{Arc, Mutex};
 
-use photocraft_collab_adapter::{Actor, CommitReceipt, CommitSink, DocSession, MockRelay, Role, Session, diff};
+use photocraft_collab_adapter::{Actor, DocSession, MockRelay, Role, Session, diff};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer};
 use photocraft_geom::{Rect, Size};
-
-/// Serialise the document the relay committed, keeping the bytes for the round-trip check.
-struct PcraftSink {
-    saved: Arc<Mutex<Option<Vec<u8>>>>,
-}
-
-impl CommitSink for PcraftSink {
-    fn commit(&mut self, doc: &Document, version: u64) -> Result<CommitReceipt, String> {
-        let bytes = photocraft_format::save_to_bytes(doc, &photocraft_format::SaveOptions::default()).map_err(|error| error.to_string())?;
-        let size = bytes.len() as u64;
-        *self.saved.lock().map_err(|_| "the test sink was poisoned".to_owned())? = Some(bytes);
-        Ok(CommitReceipt { version, bytes: size })
-    }
-}
+use photocraft_io::collab_commit::{CommitFormat, relay_with_commit};
 
 fn base() -> Document {
     let mut doc = Document::new("commit", Size::new(600, 600), ColorMode::Rgb, SampleType::U8);
@@ -41,8 +28,7 @@ fn paint(doc: &mut Document, x: i32, y: i32, rgba: [f32; 4]) {
 
 #[test]
 fn the_commit_callback_saves_the_relay_document_as_pcraft() {
-    let saved = Arc::new(Mutex::new(None));
-    let relay = MockRelay::with_commit(base(), Box::new(PcraftSink { saved: Arc::clone(&saved) }));
+    let (relay, file) = relay_with_commit(base(), CommitFormat::Pcraft);
     let mut alice = DocSession::attach("alice", Actor(1), Role::Owner, 200, Box::new(relay.connect("alice"))).expect("alice joins");
     let mut bob = DocSession::attach("bob", Actor(2), Role::Editor, 200, Box::new(relay.connect("bob"))).expect("bob joins");
     let layer = alice.doc.layers[0].id;
@@ -63,7 +49,7 @@ fn the_commit_callback_saves_the_relay_document_as_pcraft() {
     owner.join(Role::Owner, None).expect("the owner joins");
     let receipt = owner.commit().expect("the callback serialises the relay document");
     assert_eq!(receipt.version, 2);
-    let bytes = saved.lock().expect("the sink").take().expect("the sink wrote the file");
+    let bytes = file.take().expect("the sink").expect("the sink wrote the file");
     assert_eq!(receipt.bytes, bytes.len() as u64);
     assert!(photocraft_format::is_pcraft(&bytes));
 
