@@ -109,7 +109,7 @@ fn two_browsers_converge_through_the_wire() {
     assert_eq!(pixel(&bob.doc, layer, 100, 100), [0, 255, 0, 255]);
 
     // Presence is not journalled: it moves the panel, not the version.
-    alice.publish_presence(Some(Presence { layer: Some(layer), cursor: Some((12.0, 34.0)) })).expect("alice publishes presence");
+    alice.publish_presence(Some(Presence::new(Some(layer), Some((12.0, 34.0))))).expect("alice publishes presence");
     assert_eq!(relay.head(), 2, "presence did not spend a version");
     bob.publish_presence(None).expect("bob has a row too");
     bob.presence_updates().expect("bob reads the presence feed");
@@ -153,7 +153,7 @@ fn a_join_from_the_document_is_refused() {
 #[test]
 fn the_panel_is_latest_wins_per_peer() {
     let mut panel = ParticipantsPanel::new("alice");
-    let bob = PresenceEntry { peer: "bob".to_owned(), role: Role::Editor, at: Some(Presence { layer: Some(LayerId(4)), cursor: None }), clock: 1 };
+    let bob = PresenceEntry { peer: "bob".to_owned(), role: Role::Editor, at: Some(Presence::new(Some(LayerId(4)), None)), clock: 1 };
     let alice = PresenceEntry { peer: "alice".to_owned(), role: Role::Owner, at: None, clock: 2 };
     assert_eq!(panel.merge([bob.clone(), alice]), 2);
 
@@ -165,7 +165,7 @@ fn the_panel_is_latest_wins_per_peer() {
 
     // The same entry (a duplicated frame) is not a change; a newer one replaces it.
     assert_eq!(panel.merge([bob.clone()]), 0);
-    let newer = PresenceEntry { clock: 3, at: Some(Presence { layer: None, cursor: Some((1.0, 2.0)) }), ..bob };
+    let newer = PresenceEntry { clock: 3, at: Some(Presence::new(None, Some((1.0, 2.0)))), ..bob };
     assert_eq!(panel.merge([newer]), 1);
     assert_eq!(panel.self_row().expect("alice has a row").role, Role::Owner);
     assert!(panel.remove("bob"));

@@ -8,7 +8,7 @@
 use photocraft_doc::LayerId;
 
 use crate::presence::{PresenceBoard, PresenceEntry};
-use crate::seam::Role;
+use crate::seam::{PresenceRect, Role};
 
 /// One row of the panel.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,6 +21,10 @@ pub struct Participant {
     pub layer: Option<LayerId>,
     /// The peer's pointer in document pixels, when it published one.
     pub cursor: Option<(f32, f32)>,
+    /// The bounds of the peer's active selection, when it published one.
+    pub selection: Option<PresenceRect>,
+    /// The document rectangle the peer's viewport shows, when it published one.
+    pub viewport: Option<PresenceRect>,
     /// Whether this row is the local peer.
     pub is_self: bool,
 }
@@ -28,7 +32,20 @@ pub struct Participant {
 impl Participant {
     /// Whether the peer published no position (it joined and has not moved).
     pub fn is_idle(&self) -> bool {
-        self.layer.is_none() && self.cursor.is_none()
+        self.layer.is_none() && self.cursor.is_none() && self.selection.is_none() && self.viewport.is_none()
+    }
+
+    /// Build one row from the board's entry.
+    fn from_entry(entry: &PresenceEntry, is_self: bool) -> Participant {
+        Participant {
+            peer: entry.peer.clone(),
+            role: entry.role,
+            layer: entry.at.and_then(|at| at.layer),
+            cursor: entry.at.and_then(|at| at.cursor),
+            selection: entry.at.and_then(|at| at.selection),
+            viewport: entry.at.and_then(|at| at.viewport),
+            is_self,
+        }
     }
 }
 
@@ -62,25 +79,16 @@ impl ParticipantsPanel {
         self.board
             .handoff()
             .into_iter()
-            .map(|entry| Participant {
-                is_self: entry.peer == self.me,
-                peer: entry.peer,
-                role: entry.role,
-                layer: entry.at.and_then(|at| at.layer),
-                cursor: entry.at.and_then(|at| at.cursor),
+            .map(|entry| {
+                let is_self = entry.peer == self.me;
+                Participant::from_entry(&entry, is_self)
             })
             .collect()
     }
 
     /// The local peer's row, when it has published anything.
     pub fn self_row(&self) -> Option<Participant> {
-        self.board.get(&self.me).map(|entry| Participant {
-            is_self: true,
-            peer: entry.peer.clone(),
-            role: entry.role,
-            layer: entry.at.and_then(|at| at.layer),
-            cursor: entry.at.and_then(|at| at.cursor),
-        })
+        self.board.get(&self.me).map(|entry| Participant::from_entry(entry, true))
     }
 
     /// How many peers the panel shows.

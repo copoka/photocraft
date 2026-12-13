@@ -20,6 +20,15 @@
 //! step this author's per-user journal (`BrowserSession::undo`/`redo`) as new operations; the
 //! lane's state, role and room size go into the page's existing status bar.
 
+use photocraft_collab_adapter::PresenceRect;
+
+/// The document-space presence rectangle as the screen rectangle the canvas shows: used by the
+/// overlay to place another peer's selection and viewport on the canvas the page is drawing.
+fn screen_rect(view: &craft::behavior::CanvasView, rect: PresenceRect) -> egui::Rect {
+    let rect = craft::behavior::kurbo::Rect::new(f64::from(rect.x), f64::from(rect.y), f64::from(rect.right()), f64::from(rect.bottom()));
+    egui::Rect::from_points(&view.quad(rect))
+}
+
 /// The collaboration parameters of the page's query string.
 ///
 /// `Debug` is written by hand below: the host-bridge's `token` must never reach a log line.
@@ -258,16 +267,16 @@ mod lane {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
-    use photocraft_doc::{DocId, Document, LayerId};
+    use photocraft_doc::{DocId, Document};
     use photocraft_engine::Session;
     use photocraft_ui_egui::i18n;
 
     use photocraft_collab_adapter::{
-        Actor, BrowserEvent, BrowserSession, BrowserSocket, ChangeSet, ParticipantsPanel, Presence, Refusal, RefusalCode, Role, WebSocketEvent, WebSocketLink,
-        diff,
+        Actor, BrowserEvent, BrowserSession, BrowserSocket, ChangeSet, Participant, ParticipantsPanel, Presence, PresenceRect, Refusal, RefusalCode, Role,
+        WebSocketEvent, WebSocketLink, diff,
     };
 
-    use super::{HistoryCommand, SessionQuery};
+    use super::{HistoryCommand, SessionQuery, screen_rect};
     use crate::host_bridge::{Bridge, CommandQueue, CommitRequest, ParentSink, Peer, SaveSink, SessionState};
 
     /// What the lane tells the page about its connection.
@@ -385,7 +394,15 @@ mod lane {
         bound: Option<DocId>,
         /// The submitted edit the relay has not answered yet, kept so a stale base can requeue it.
         inflight: Option<(String, ChangeSet)>,
-        last_layer: Option<LayerId>,
+        /// The last position the relay accepted, so an unchanged view costs no request.
+        last_presence: Option<Presence>,
+        /// The earliest time the next cursor/viewport/selection move may be published.
+        next_presence: Instant,
+        /// What the page's canvas shows now: the selection's bounds, the visible document
+        /// rectangle and the pointer. Updated by [`Lane::observe_view`] every frame.
+        local_selection: Option<PresenceRect>,
+        local_viewport: Option<PresenceRect>,
+        local_cursor: Option<(f32, f32)>,
         next_poll: Instant,
         reconnects: u8,
         /// The socket closed (or a request lost it); a reconnect starts once no request is in
@@ -422,6 +439,27 @@ mod lane {
     const MAX_RECONNECTS: u8 = 3;
     /// How often a joined replica asks for remote deliveries when it has nothing to send.
     const POLL: Duration = Duration::from_millis(250);
+    /// ADR-0006 caps presence at 10 Hz. The lane coalesces cursor, selection and viewport into
+    /// one entry and sends at most one per interval; a layer change goes at once.
+    const PRESENCE_INTERVAL: Duration = Duration::from_millis(100);
+
+    /// One colour per peer, stable across frames and between the two pages: the room shows the
+    /// same person in the same colour without exchanging a colour in presence.
+    fn peer_color(peer: &str) -> egui::Color32 {
+        const COLORS: [egui::Color32; 6] = [
+            egui::Color32::from_rgb(230, 90, 90),
+            egui::Color32::from_rgb(80, 170, 230),
+            egui::Color32::from_rgb(90, 200, 120),
+            egui::Color32::from_rgb(230, 170, 70),
+            egui::Color32::from_rgb(180, 110, 230),
+            egui::Color32::from_rgb(80, 210, 200),
+        ];
+        let mut hash = 0u32;
+        for byte in peer.bytes() {
+            hash = hash.wrapping_mul(31).wrapping_add(u32::from(byte));
+        }
+        COLORS[(hash as usize) % COLORS.len()]
+    }
 
     /// The contract's spelling of a relay role.
     fn role_name(role: Role) -> &'static str {
@@ -457,7 +495,11 @@ mod lane {
                 socket_open: false,
                 bound: None,
                 inflight: None,
-                last_layer: None,
+                last_presence: None,
+                next_presence: Instant::now(),
+                local_selection: None,
+                local_viewport: None,
+                local_cursor: None,
                 next_poll: Instant::now() + POLL,
                 reconnects: 0,
                 reconnect_pending: false,
@@ -483,6 +525,47 @@ mod lane {
                     format!("{} · {live} · {role}", i18n::t("Collaboration"))
                 }
                 other => format!("{} · {} · {role}", i18n::t("Collaboration"), i18n::t(other.label())),
+            }
+        }
+
+        /// Tell the lane what the active canvas shows: the selection's bounds, the visible
+        /// document rectangle and the pointer. The lane coalesces them into one presence entry
+        /// and publishes at most every [`PRESENCE_INTERVAL`] (ADR-0006), so a mouse move cannot
+        /// fill the socket.
+        pub fn observe_view(&mut self, selection: Option<PresenceRect>, viewport: Option<PresenceRect>, cursor: Option<(f32, f32)>) {
+            self.local_selection = selection;
+            self.local_viewport = viewport;
+            self.local_cursor = cursor;
+        }
+
+        /// Draw other peers' viewports, selections and cursors over the active canvas. Presence
+        /// is ephemeral: this is a view of the board, painted every frame, and it changes nothing
+        /// in the document.
+        pub fn paint_presence(&self, ctx: &egui::Context, view: &craft::behavior::CanvasView) {
+            let others: Vec<Participant> = self.panel.rows().into_iter().filter(|row| !row.is_self).collect();
+            if others.is_empty() {
+                return;
+            }
+            let painter =
+                ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("photocraft-collab-presence"))).with_clip_rect(view.rect);
+            for peer in &others {
+                let color = peer_color(&peer.peer);
+                if let Some(viewport) = peer.viewport {
+                    let rect = screen_rect(view, viewport);
+                    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, color.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+                }
+                if let Some(selection) = peer.selection {
+                    let rect = screen_rect(view, selection);
+                    painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.5, color), egui::StrokeKind::Inside);
+                }
+                if let Some((x, y)) = peer.cursor {
+                    let at = view.to_screen(craft::behavior::kurbo::Point::new(f64::from(x), f64::from(y)));
+                    painter.circle_filled(at, 3.5, color);
+                    painter.text(at + egui::vec2(8.0, 4.0), egui::Align2::LEFT_TOP, &peer.peer, egui::FontId::proportional(12.0), color);
+                } else if let Some(selection) = peer.selection {
+                    let rect = screen_rect(view, selection);
+                    painter.text(rect.left_top(), egui::Align2::LEFT_BOTTOM, &peer.peer, egui::FontId::proportional(12.0), color);
+                }
             }
         }
 
@@ -629,6 +712,7 @@ mod lane {
 
         fn lost(&mut self, ctx: &egui::Context) {
             self.inflight = None;
+            self.last_presence = None;
             if self.reconnects >= MAX_RECONNECTS {
                 self.state = LinkState::Unavailable(i18n::t("The connection was lost").to_owned());
                 return;
@@ -692,6 +776,9 @@ mod lane {
                         if replayed > 0 {
                             self.dirty = true;
                         }
+                        // A rejoin starts the room's board from the relay's handoff: publish the
+                        // current position again instead of trusting what this page sent before.
+                        self.last_presence = None;
                         presence_seen = true;
                     }
                     BrowserEvent::Accepted { .. } => {}
@@ -749,11 +836,18 @@ mod lane {
             if !session.is_idle() {
                 return;
             }
-            // Presence moves first: it is allowed to a viewer and costs no sequence number.
+            // Presence moves first: it is allowed to a viewer and costs no sequence number. The
+            // lane sends the first position at once (a layer change included) and a moving
+            // cursor/selection/viewport at most every PRESENCE_INTERVAL.
             let layer = engine.active().filter(|st| Some(st.doc.id) == self.bound).and_then(|st| st.active_layer());
-            if layer != self.last_layer && session.publish_presence(Some(Presence { layer, cursor: None })).is_ok() {
-                self.last_layer = layer;
-                return;
+            let at = Presence { layer, cursor: self.local_cursor, selection: self.local_selection, viewport: self.local_viewport };
+            if self.last_presence != Some(at) {
+                let layer_moved = self.last_presence.is_none_or(|previous| previous.layer != at.layer);
+                if (layer_moved || Instant::now() >= self.next_presence) && session.publish_presence(Some(at)).is_ok() {
+                    self.last_presence = Some(at);
+                    self.next_presence = Instant::now() + PRESENCE_INTERVAL;
+                    return;
+                }
             }
             if let Some((label, changes)) = self.queue.pop() {
                 match session.submit(&label, changes.clone()) {
@@ -951,7 +1045,7 @@ pub use lane::Lane;
 
 #[cfg(test)]
 mod tests {
-    use super::{HistoryCommand, SessionQuery, decode, history_command, peer_of, stable_actor};
+    use super::{HistoryCommand, PresenceRect, SessionQuery, decode, history_command, peer_of, screen_rect, stable_actor};
 
     #[test]
     fn an_embedded_page_needs_the_parent_host_a_room_and_an_author() {
@@ -1003,6 +1097,24 @@ mod tests {
         let refused = SessionQuery::parse("?host=parent&room=demo&author=a&relay=javascript:alert(1)").expect("a session");
         let url = refused.relay_url("https:", "office.test").expect("the unsafe override is ignored");
         assert!(url.starts_with("wss://office.test/collab/demo/session?peer="), "{url}");
+    }
+
+    /// The overlay places another peer's selection and viewport with the same canvas transform
+    /// the document is drawn through, so a box means the same pixels on both pages.
+    #[test]
+    fn a_presence_rectangle_maps_through_the_canvas_view() {
+        let view = craft::behavior::CanvasView::new(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0)),
+            craft::behavior::kurbo::Point::new(300.0, 200.0),
+            1.0,
+        );
+        let screen = screen_rect(&view, PresenceRect::new(100.0, 50.0, 200.0, 100.0));
+        assert!((screen.min - egui::pos2(100.0, 50.0)).length() < 1e-3, "{screen:?}");
+        assert!((screen.max - egui::pos2(300.0, 150.0)).length() < 1e-3, "{screen:?}");
+
+        let inverted = PresenceRect::from_bounds(30.0, 30.0, 10.0, 20.0);
+        assert!(inverted.is_empty(), "an inverted pair has no area");
+        assert!(!PresenceRect::new(0.0, 0.0, 1.0, 1.0).is_empty());
     }
 
     #[test]

@@ -338,7 +338,7 @@ fn presence_is_ephemeral_latest_wins_and_fanned_out() {
     let mut viewer = attach(&relay, "viewer", 3, Role::Viewer);
     let layer = alice.doc.layers[0].id;
 
-    let first = Presence { layer: Some(layer), cursor: Some((10.0, 20.0)) };
+    let first = Presence::new(Some(layer), Some((10.0, 20.0)));
     alice.publish_presence(Some(first)).expect("an owner publishes his cursor");
     assert_eq!(bob.presence_updates().expect("bob reads presence"), 1);
     let entry = bob.presence().into_iter().find(|entry| entry.peer == "alice").expect("bob sees alice");
@@ -348,7 +348,7 @@ fn presence_is_ephemeral_latest_wins_and_fanned_out() {
     assert_eq!(relay.journal_len(), 0, "presence is never journalled");
 
     // A viewer may publish presence even though he may not edit.
-    let at = Presence { layer: None, cursor: Some((1.0, 2.0)) };
+    let at = Presence::new(None, Some((1.0, 2.0)));
     viewer.publish_presence(Some(at)).expect("a viewer publishes presence");
     alice.presence_updates().expect("alice reads presence");
     let entry = alice.presence().into_iter().find(|entry| entry.peer == "viewer").expect("alice sees the viewer");
@@ -356,7 +356,7 @@ fn presence_is_ephemeral_latest_wins_and_fanned_out() {
     assert_eq!(entry.at, Some(at));
 
     // The latest cursor replaces the previous one: one entry per peer, not a list.
-    let moved = Presence { layer: Some(layer), cursor: Some((30.0, 40.0)) };
+    let moved = Presence::new(Some(layer), Some((30.0, 40.0)));
     alice.publish_presence(Some(moved)).expect("alice moves");
     bob.presence_updates().expect("bob reads the move");
     let alice_entries: Vec<_> = bob.presence().into_iter().filter(|entry| entry.peer == "alice").collect();
@@ -435,7 +435,7 @@ fn two_clients_over_a_link_survive_a_cut_and_resend() {
 
     let set = stroke(&document, layer, 10, 10, RED);
     alice.submit(Edit::new("paint.stroke", set), 0).expect("alice paints over the link");
-    alice.publish_presence(Some(Presence { layer: Some(layer), cursor: Some((5.0, 6.0)) })).expect("alice publishes presence");
+    alice.publish_presence(Some(Presence::new(Some(layer), Some((5.0, 6.0))))).expect("alice publishes presence");
     let seen = bob.presence_since(0).expect("presence crosses the same link");
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].peer, "alice");
@@ -472,7 +472,7 @@ fn a_reconnect_hands_over_presence() {
     let mut bob = attach(&relay, "bob", 2, Role::Viewer);
     let layer = alice.doc.layers[0].id;
 
-    let at = Presence { layer: Some(layer), cursor: Some((11.0, 12.0)) };
+    let at = Presence::new(Some(layer), Some((11.0, 12.0)));
     alice.publish_presence(Some(at)).expect("alice publishes presence");
     // Bob never read the fan-out; the reconnect still hands him the current state.
     bob.reconnect(Box::new(relay.connect("bob"))).expect("bob rejoins");

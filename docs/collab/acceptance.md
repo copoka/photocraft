@@ -14,7 +14,7 @@
 | # | Критерий TASK | Итог | Доказательство |
 |---|---|---|---|
 | 1 | Два браузера правят один файл; кисти в разных слоях и в одном тайле сходятся, потерь нет | ✅ | `main.rs:106`, `browser.rs:99`, `host.rs:187`, `transport.rs:84`, server `main.rs:100` |
-| 2 | Presence: курсоры, выделение, активный слой, вьюпорт | ◐ | `seam.rs:58` (`layer`+`cursor`), `panel.rs:17`, `live.rs:334,469`; выделения и вьюпорта нет, приложение публикует только слой |
+| 2 | Presence: курсоры, выделение, активный слой, вьюпорт | ✅ | `seam.rs:60` (`PresenceRect`), `112` (`selection`+`viewport`), `panel.rs:15`, `browser.rs` (`two_browser_peers_publish_selection_viewport_and_cursor`), web `collab.rs` (`observe_view`/`paint_presence`), `web.rs:365` |
 | 3 | Viewer не пишет; проверка сервером | ◐ | `relay.rs:204`, `session.rs:312`, `live.rs:75`, `browser.rs:285`; роль приходит из `Join`/query, а не из тикета кабинета |
 | 4 | Undo одного не откатывает правки другого; работает после reconnect | ✅ | `main.rs:139,170`, `live.rs:118,155,296`, `browser.rs:243`, web `collab.rs:1043,1056` |
 | 5 | Reconnect после обрыва WS: правки не теряются | ✅ | `live.rs:95,427`, `host.rs:136`, `browser.rs:164,194` |
@@ -37,23 +37,30 @@
 - Слои и свойства: `main.rs:518,700,731` — создание/перемещение слоя и
   per-field конфликты без потери чужих правок.
 
-## 2. Presence — частично
+## 2. Presence — закрыт
 
-- Контракт `Presence` несёт два поля: `layer: Option<LayerId>` и
-  `cursor: Option<(f32, f32)>` (`crates/collab-adapter/src/seam.rs:58-66`);
-  панель показывает ровно их (`src/panel.rs:17-31`). Выделения и вьюпорта в
-  типе нет — это записано в комментарии seam как «v1 … the shared presence
-  contract will widen this to a selection and a viewport».
-- Механика: latest-wins и веерная рассылка без журнала — `live.rs:334`
+- Контракт `Presence` несёт четыре поля: `layer: Option<LayerId>`,
+  `cursor: Option<(f32, f32)>`, `selection: Option<PresenceRect>` и
+  `viewport: Option<PresenceRect>` (`crates/collab-adapter/src/seam.rs:112-118`).
+  `PresenceRect` — bounding box в пикселях документа: ADR-0006 ограничивает
+  presence 2 KiB, поэтому выделение едет прямоугольником, а не маской.
+  Новые поля `#[serde(default)]`: старый кадр `{layer,cursor}` читается.
+- Панель показывает все поля (`panel.rs:15-49`), а `is_idle` учитывает их все.
+- Браузер: `Lane::observe_view` получает из активного canvas выделение
+  (`Surface::known_solid_selection`/`content_bounds`), видимый прямоугольник
+  (`CanvasView::visible`) и курсор (`pointer.hover_pos` → `to_doc`); публикация
+  коалесцируется и идёт не чаще 10 Гц (ADR-0006), смена слоя — сразу;
+  `Lane::paint_presence` рисует чужие viewport/выделение/курсор и метку на
+  Foreground-слое (`apps/photocraft-web/src/collab.rs`). После reconnect
+  позиция публикуется заново.
+- Механика прежняя: latest-wins и веерная рассылка без журнала — `live.rs:334`
   (`presence_is_ephemeral_latest_wins_and_fanned_out`); панель не копит
   историю — `transport.rs:154`; reconnect отдаёт presence заново — `live.rs:469`.
-- Дыра: `apps/photocraft-web/src/collab.rs:753-755` публикует только активный
-  слой (`cursor: None`); курсор мыши в комнату не уходит. Выделение и вьюпорт
-  не разносятся ни адаптером, ни приложением.
-- Следующий инкремент `photocraft-presence-v2`: расширить `Presence`
-  (`selection`, `viewport`), публиковать курсор из canvas-события и рисовать
-  чужие курсоры/выделение в оверлее; тест — два браузерных автомата и
-  latest-wins по каждому полю.
+- Тест на два браузера: `browser.rs`
+  (`two_browser_peers_publish_selection_viewport_and_cursor`) — два
+  browser-автомата публикуют selection/viewport/cursor, поля доходят через
+  браузерный конверт, новая запись заменяет их вместе, версия не растёт.
+  Геометрия оверлея — `web` `collab::tests::a_presence_rectangle_maps_through_the_canvas_view`.
 
 ## 3. Viewer — проверка сервером есть, происхождение роли — дыра
 
@@ -170,14 +177,31 @@
 - clippy/layers/fmt на этой голове — §5.45 (код с тех пор не менялся;
   добавлен только этот документ).
 
+## Гейт presence-v2 (2026-12-13)
+
+Запущено на `agents` с головы `collab/presence-v2` (код presence-v2,
+`set -e`; результаты — вывод команд, не запись ветки):
+
+- `cargo test -p photocraft-collab-adapter -p photocraft-collab-server
+  -p photocraft-web` — адаптер **16 unit + 104 it = 120/120**, сервер
+  **2 unit + 6 it = 8/8**, web **45/45**, 0 failed; новый
+  `two_browser_peers_publish_selection_viewport_and_cursor` и
+  `a_presence_rectangle_maps_through_the_canvas_view` — ok;
+- `cargo check -p photocraft-web --target wasm32-unknown-unknown
+  --features collab` — ok (pre-existing warnings `preset_bridge` unused
+  imports и `ui-egui` dead code — не из presence);
+- `cargo clippy -p photocraft-collab-server -p photocraft-collab-adapter
+  --all-targets -- -D warnings` — чисто;
+- `cargo clippy -p photocraft-web --target wasm32-unknown-unknown
+  --features collab` — без новых замечаний по `collab.rs`/`web.rs`;
+- `cargo fmt --all --check` — чисто.
+
 ## Следующие инкременты из трассировки
 
-1. `photocraft-presence-v2` — selection + viewport в `Presence`, публикация
-   курсора из браузера, оверлей чужих курсоров/выделения.
-2. `photocraft-role-ticket` — роль в подписанном тикете кабинета; дверь
+1. `photocraft-role-ticket` — роль в подписанном тикете кабинета; дверь
    берёт её из `SignedIdentity`, `?role=` больше не авторитет.
-3. `photocraft-browser-acceptance` — Playwright по Chromium/Firefox/WebKit,
+2. `photocraft-browser-acceptance` — Playwright по Chromium/Firefox/WebKit,
    кириллица через composition, мобильный viewport; кириллический текстовый
    слой в `collab_host`.
-4. (Опционально) `photocraft-commit-history` — хранить несколько версий
+3. (Опционально) `photocraft-commit-history` — хранить несколько версий
    коммита, если кабинету нужна история, а не последняя версия.

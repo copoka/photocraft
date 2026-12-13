@@ -148,7 +148,7 @@ fn main() {
 
     // Presence moves the panel, never the version.
     let head = relay.head();
-    alice.session.publish_presence(Some(Presence { layer: Some(layer), cursor: Some((12.0, 34.0)) })).expect("alice publishes presence");
+    alice.session.publish_presence(Some(Presence::new(Some(layer), Some((12.0, 34.0))))).expect("alice publishes presence");
     pump(&mut alice).expect("alice's presence lands");
     check(relay.head() == head, "presence does not spend a version");
 

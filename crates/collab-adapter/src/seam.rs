@@ -49,17 +49,97 @@ impl Role {
     }
 }
 
+/// A document-space rectangle carried with presence: the bounds of a selection or the part of the
+/// document a peer's viewport shows.
+///
+/// Presence is ephemeral ([`Presence`]) and ADR-0006 caps it at 2 KiB, so the selection travels
+/// as its bounding box, not as the coverage surface: pixels never leave the document. A client
+/// draws the box to show where another peer is working; it is not an operation and changes
+/// nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PresenceRect {
+    /// Left edge in document pixels.
+    pub x: f32,
+    /// Top edge in document pixels.
+    pub y: f32,
+    /// Width in document pixels; a non-positive rectangle is empty.
+    pub width: f32,
+    /// Height in document pixels; a non-positive rectangle is empty.
+    pub height: f32,
+}
+
+impl PresenceRect {
+    /// A rectangle from its top-left point and size.
+    pub const fn new(x: f32, y: f32, width: f32, height: f32) -> PresenceRect {
+        PresenceRect { x, y, width, height }
+    }
+
+    /// A rectangle from two opposite corners; an inverted pair becomes empty.
+    pub fn from_bounds(x0: f32, y0: f32, x1: f32, y1: f32) -> PresenceRect {
+        PresenceRect { x: x0, y: y0, width: (x1 - x0).max(0.0), height: (y1 - y0).max(0.0) }
+    }
+
+    /// Whether the rectangle has no area (including the NaN case).
+    pub fn is_empty(&self) -> bool {
+        !(self.width > 0.0 && self.height > 0.0)
+    }
+
+    /// Right edge in document pixels.
+    pub fn right(&self) -> f32 {
+        self.x + self.width
+    }
+
+    /// Bottom edge in document pixels.
+    pub fn bottom(&self) -> f32 {
+        self.y + self.height
+    }
+}
+
 /// Where a peer is working right now. Ephemeral and latest-wins: the value replaces the previous
 /// one from the same peer, is never journalled and never enters the document.
 ///
-/// v1 carries the two fields the panel shows; the shared presence contract will widen this to a
-/// selection and a viewport without the document half changing.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// A publisher sends the active layer, the pointer, the selection's bounds and the visible
+/// document rectangle its viewport shows. Every field is optional: a peer that publishes only a
+/// layer is a valid entry, and the older wire form (layer and cursor alone) still decodes because
+/// the two new fields default to `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Presence {
     /// The layer the peer has selected.
+    #[serde(default)]
     pub layer: Option<LayerId>,
     /// The pointer in document pixels, when the session sends one.
+    #[serde(default)]
     pub cursor: Option<(f32, f32)>,
+    /// The bounds of the peer's active selection, when it has one.
+    #[serde(default)]
+    pub selection: Option<PresenceRect>,
+    /// The document rectangle the peer's viewport shows.
+    #[serde(default)]
+    pub viewport: Option<PresenceRect>,
+}
+
+impl Presence {
+    /// A position with a layer and a pointer; the other fields are empty.
+    pub fn new(layer: Option<LayerId>, cursor: Option<(f32, f32)>) -> Presence {
+        Presence { layer, cursor, selection: None, viewport: None }
+    }
+
+    /// Add the selection's bounds.
+    pub fn with_selection(mut self, selection: Option<PresenceRect>) -> Presence {
+        self.selection = selection;
+        self
+    }
+
+    /// Add the viewport's document rectangle.
+    pub fn with_viewport(mut self, viewport: Option<PresenceRect>) -> Presence {
+        self.viewport = viewport;
+        self
+    }
+
+    /// Whether the entry carries no position at all (a peer that joined and published nothing).
+    pub fn is_empty(&self) -> bool {
+        self.layer.is_none() && self.cursor.is_none() && self.selection.is_none() && self.viewport.is_none()
+    }
 }
 
 /// Somebody else in the document right now.

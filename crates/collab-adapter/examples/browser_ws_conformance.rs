@@ -158,10 +158,10 @@ mod native {
             if relay.head() != 2 {
                 return Err(format!("the relay sequenced {} operations, not two", relay.head()));
             }
-            let alice_at = Presence { layer: Some(self.layer), cursor: Some((10.0, 10.0)) };
+            let alice_at = Presence::new(Some(self.layer), Some((10.0, 10.0)));
             self.session.publish_presence(Some(alice_at)).map_err(|error| format!("alice presence: {error}"))?;
             settle(self, |session| session.is_idle()).map_err(|error| format!("alice presence: {error}"))?;
-            let bob_at = Presence { layer: Some(bob.layer), cursor: Some((20.0, 20.0)) };
+            let bob_at = Presence::new(Some(bob.layer), Some((20.0, 20.0)));
             bob.session.publish_presence(Some(bob_at)).map_err(|error| format!("bob presence: {error}"))?;
             settle(bob, |session| session.is_idle()).map_err(|error| format!("bob presence: {error}"))?;
             let mut panel = ParticipantsPanel::new("bob");

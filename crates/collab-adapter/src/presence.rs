@@ -1,7 +1,8 @@
 //! Ephemeral presence: who else is in the session and where they are.
 //!
-//! Presence is the transport's data half, not the document's. Publishing a cursor or a selected
-//! layer moves a clock, never the sequence: it is not journalled, not replayed and not part of a
+//! Presence is the transport's data half, not the document's. Publishing a cursor, a selected
+//! layer, a selection's bounds or a viewport moves a clock, never the sequence: it is not
+//! journalled, not replayed and not part of a
 //! snapshot. The relay stamps the peer's role from the session identity and fans the entry out;
 //! a replica keeps the latest entry per peer, so a reordered or duplicated frame cannot move a
 //! cursor backwards. The socket itself (WebSocket, host bridge) lives outside this crate; what is

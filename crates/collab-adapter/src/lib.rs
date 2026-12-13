@@ -129,7 +129,7 @@ pub use panel::{Participant, ParticipantsPanel};
 pub use presence::{PresenceBoard, PresenceEntry};
 pub use props::{LayerOrder, PropertyDelta, PropertyKind, PropertySide, order_of};
 pub use relay::{MockClient, MockRelay};
-pub use seam::{Accepted, Delivery, Edit, Intent, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
+pub use seam::{Accepted, Delivery, Edit, Intent, Join, Peer, Presence, PresenceRect, Refusal, RefusalCode, Role, Session};
 pub use session::DocSession;
 pub use snapshot::{FailingSnapshot, Snapshot, SnapshotSink};
 pub use structure::{StructuralDelta, StructuralStep};

@@ -6,8 +6,8 @@
 //! bytes, the correlation ids and the relay are the ones the native client uses.
 
 use photocraft_collab_adapter::{
-    Actor, BrowserClient, BrowserEvent, BrowserSession, BrowserSocket, MockRelay, ParticipantsPanel, Presence, Refusal, RefusalCode, RelayService, Request,
-    Role, ServerMsg, WireEdit, apply, diff, wire,
+    Actor, BrowserClient, BrowserEvent, BrowserSession, BrowserSocket, MockRelay, ParticipantsPanel, Presence, PresenceRect, Refusal, RefusalCode,
+    RelayService, Request, Role, ServerMsg, WireEdit, apply, diff, wire,
 };
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerId};
@@ -135,7 +135,7 @@ fn two_browser_peers_converge_in_a_frame_loop() {
 
     // Presence is not journalled and moves the panel, not the version.
     let head = relay.head();
-    alice.session.publish_presence(Some(Presence { layer: Some(layer), cursor: Some((12.0, 34.0)) })).expect("alice publishes");
+    alice.session.publish_presence(Some(Presence::new(Some(layer), Some((12.0, 34.0))))).expect("alice publishes");
     pump(&mut alice).expect("alice's presence lands");
     bob.session.publish_presence(None).expect("bob has a row too");
     pump(&mut bob).expect("bob reads the feed");
@@ -366,4 +366,55 @@ fn a_stroke_round_trips_through_the_browser_envelope() {
     let mut expected = doc.clone();
     paint(&mut expected, layer, 10, 10, RED);
     assert!(same(&replica, &expected));
+}
+
+/// Two browser peers publish where they are working: the active layer, the pointer, the
+/// selection's bounds and the viewport the canvas shows. The relay fans the entry out, each
+/// side's panel reads every field, and a newer entry replaces all of them at once — presence is
+/// latest-wins per peer, not a per-field merge.
+#[test]
+fn two_browser_peers_publish_selection_viewport_and_cursor() {
+    let starting = base();
+    let relay = MockRelay::new(starting.clone());
+    let mut alice = peer(&relay, &starting, "alice", Actor(1), Role::Owner);
+    let mut bob = peer(&relay, &starting, "bob", Actor(2), Role::Editor);
+    pump(&mut alice).expect("alice joins");
+    pump(&mut bob).expect("bob joins");
+    let layer = alice.session.doc.layers[0].id;
+    let head = relay.head();
+
+    let selection = PresenceRect::new(40.0, 60.0, 120.0, 90.0);
+    let viewport = PresenceRect::new(0.0, 0.0, 600.0, 400.0);
+    let at = Presence::new(Some(layer), Some((12.0, 34.0))).with_selection(Some(selection)).with_viewport(Some(viewport));
+    alice.session.publish_presence(Some(at)).expect("alice publishes her position");
+    pump(&mut alice).expect("alice's presence lands");
+    bob.session.publish_presence(None).expect("bob has a row too");
+    pump(&mut bob).expect("bob reads the feed");
+
+    let mut panel = ParticipantsPanel::new("bob");
+    panel.merge(bob.session.presence());
+    let rows = panel.rows();
+    let alice_row = rows.iter().find(|row| row.peer == "alice").expect("alice has a row");
+    assert_eq!(alice_row.layer, Some(layer));
+    assert_eq!(alice_row.cursor, Some((12.0, 34.0)));
+    assert_eq!(alice_row.selection, Some(selection), "the selection's bounds cross the browser envelope");
+    assert_eq!(alice_row.viewport, Some(viewport), "the viewport crosses the browser envelope");
+    assert!(!alice_row.is_idle());
+    assert_eq!(relay.head(), head, "presence never spends a version");
+
+    // The next frame moves every field together: the panel holds one entry, not a merge of old
+    // and new values.
+    let moved_selection = PresenceRect::new(80.0, 90.0, 30.0, 20.0);
+    let moved_viewport = PresenceRect::new(100.0, 50.0, 300.0, 200.0);
+    let moved = Presence::new(Some(layer), Some((50.0, 60.0))).with_selection(Some(moved_selection)).with_viewport(Some(moved_viewport));
+    alice.session.publish_presence(Some(moved)).expect("alice moves");
+    pump(&mut alice).expect("the moved entry lands");
+    bob.session.publish_presence(None).expect("bob publishes again");
+    pump(&mut bob).expect("bob reads the move");
+    panel.merge(bob.session.presence());
+    let alice_row = panel.rows().into_iter().find(|row| row.peer == "alice").expect("still one alice row");
+    assert_eq!(alice_row.cursor, Some((50.0, 60.0)));
+    assert_eq!(alice_row.selection, Some(moved_selection));
+    assert_eq!(alice_row.viewport, Some(moved_viewport));
+    assert_eq!(relay.head(), head, "still no version");
 }

@@ -121,7 +121,7 @@ fn two_desktop_clients_converge_over_a_real_socket() {
     assert_eq!(pixel(&alice.doc, layer, 10, 10), [255, 0, 0, 255], "bob's stroke did not erase alice's");
 
     let head = relay.head();
-    alice.publish_presence(Some(Presence { layer: Some(layer), cursor: Some((12.0, 34.0)) })).expect("alice publishes presence");
+    alice.publish_presence(Some(Presence::new(Some(layer), Some((12.0, 34.0))))).expect("alice publishes presence");
     assert_eq!(relay.head(), head, "presence does not spend a version");
     bob.presence_updates().expect("bob reads the presence feed");
     assert!(bob.presence().iter().any(|entry| entry.peer == "alice"));

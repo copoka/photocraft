@@ -7,6 +7,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+#[cfg(feature = "collab")]
+use photocraft_collab_adapter::PresenceRect;
 use photocraft_doc::Document;
 use photocraft_ui_egui::i18n;
 use photocraft_ui_egui::served_fonts;
@@ -356,6 +358,31 @@ fn start_collab(query: &str, engine: &mut photocraft_engine::Session, save: Opti
     }
 }
 
+/// What the active canvas shows, in the form the live session publishes: the selection's bounds,
+/// the visible document rectangle and the pointer under the cursor. All three are document
+/// pixels; `None` means the canvas has not drawn yet or the pointer is outside it.
+#[cfg(feature = "collab")]
+fn presence_of(app: &PhotocraftApp, ctx: &egui::Context) -> (Option<PresenceRect>, Option<PresenceRect>, Option<(f32, f32)>) {
+    let Some(view) = photocraft_ui_egui::canvas::active_view(app) else {
+        return (None, None, None);
+    };
+    let selection = app
+        .session
+        .active()
+        .and_then(|state| state.doc.selection.as_ref())
+        .map(|surface| surface.known_solid_selection().unwrap_or_else(|| surface.content_bounds()))
+        .filter(|bounds| !bounds.is_empty())
+        .map(|bounds| PresenceRect::new(bounds.x0 as f32, bounds.y0 as f32, bounds.width() as f32, bounds.height() as f32));
+    let visible = view.visible();
+    let viewport = PresenceRect::from_bounds(visible.x0 as f32, visible.y0 as f32, visible.x1 as f32, visible.y1 as f32);
+    let viewport = (!viewport.is_empty()).then_some(viewport);
+    let cursor = ctx.input(|input| input.pointer.hover_pos()).filter(|pos| view.rect.contains(*pos)).map(|pos| {
+        let point = view.to_doc(pos);
+        (point.x as f32, point.y as f32)
+    });
+    (selection, viewport, cursor)
+}
+
 /// Reads the served font manifest, if the host has one, and lists its families in the font menus.
 fn load_font_manifest(served: Served, ctx: egui::Context) {
     wasm_bindgen_futures::spawn_local(async move {
@@ -602,8 +629,14 @@ impl eframe::App for WebShell {
         self.serve_fonts(ctx);
         self.app.logic_frame(ctx, frame);
         #[cfg(feature = "collab")]
-        if let Some(lane) = &mut self.collab {
-            lane.pump(ctx, &mut self.app.session);
+        if self.collab.is_some() {
+            // Presence reads the canvas the logic pass just drew: the selection's bounds, the
+            // visible document rectangle and the pointer. The lane coalesces them at 10 Hz.
+            let (selection, viewport, cursor) = presence_of(&self.app, ctx);
+            if let Some(lane) = &mut self.collab {
+                lane.observe_view(selection, viewport, cursor);
+                lane.pump(ctx, &mut self.app.session);
+            }
         }
         self.save_presets(ctx);
     }
@@ -655,6 +688,14 @@ impl eframe::App for WebShell {
             });
         }
         self.app.ui_frame(ui, frame);
+        // Other peers' viewports, selections and cursors go over the canvas, in the same
+        // ephemeral channel that carries them; nothing here touches the document.
+        #[cfg(feature = "collab")]
+        if let Some(lane) = &self.collab
+            && let Some(view) = photocraft_ui_egui::canvas::active_view(&self.app)
+        {
+            lane.paint_presence(ui.ctx(), &view);
+        }
         self.save_presets(ui.ctx());
     }
 }
