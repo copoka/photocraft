@@ -1,0 +1,25 @@
+[package]
+name = "photocraft-collab-server"
+description = "The cabinet-side listener of a PhotoCraft live room: a ticket-gated WebSocket door, health and metrics, and connection limits around the adapter's RelayService"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+photocraft-collab-adapter = { path = "../collab-adapter" }
+# The cabinet's signed ticket (`peer.expiry.mac`) is the only identity this door accepts; it is
+# the same format `TlsFront` verifies, so the deployment keeps one key and one issuer.
+photocraft-io = { path = "../io" }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The convergence case paints a real document through the adapter, as the adapter's own socket
+# cases do; the listener itself never touches a document.
+photocraft-color = { workspace = true }
+photocraft-doc = { workspace = true }
+photocraft-geom = { workspace = true }
+photocraft-raster = { workspace = true }

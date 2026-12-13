@@ -58,6 +58,10 @@ pub const TABLE: &[(&str, Class)] = &[
     ("viewport", Class::Layer(4)),
     ("ml", Class::Layer(4)),
     ("plugins", Class::Layer(4)),
+    // The cabinet-side listener of one room: a socket around the adapter's relay, the cabinet's
+    // ticket door and the health probes. It names the commit cabinet's key (io), so it sits above
+    // io; nothing in L0-L4 depends on it.
+    ("collab-server", Class::Layer(5)),
     ("engine-core", Class::Layer(5)),
     ("engine-paint", Class::Layer(5)),
     ("engine-vector", Class::Layer(5)),

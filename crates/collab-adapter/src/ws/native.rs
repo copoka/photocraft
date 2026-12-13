@@ -35,6 +35,9 @@ pub struct TcpWebSocket {
     mask_outgoing: bool,
     /// A server refuses an unmasked client frame; a client refuses a masked server frame (§5.1).
     expect_masked: bool,
+    /// The largest frame payload either direction carries, checked before allocation. A host may
+    /// lower it (never above the wire's own [`MAX_WIRE_TEXT`], which the envelope needs).
+    frame_limit: usize,
 }
 
 impl TcpWebSocket {
@@ -62,7 +65,7 @@ impl TcpWebSocket {
         if accept.as_deref() != Some(expected.as_str()) {
             return Err(WireError::Protocol("the relay's Sec-WebSocket-Accept does not match the key".to_owned()));
         }
-        Ok(TcpWebSocket { stream, closed: false, mask_outgoing: true, expect_masked: false })
+        Ok(TcpWebSocket { stream, closed: false, mask_outgoing: true, expect_masked: false, frame_limit: MAX_WIRE_TEXT })
     }
 
     /// Accept a browser's upgrade on a settled socket and return the request target.
@@ -73,7 +76,28 @@ impl TcpWebSocket {
     pub fn accept(stream: TcpStream) -> Result<(TcpWebSocket, String), WireError> {
         stream.set_nodelay(true).map_err(io_error)?;
         let mut stream = stream;
-        let request = read_headers(&mut stream)?;
+        let request = Self::read_handshake(&mut stream)?;
+        Self::accept_head(stream, &request)
+    }
+
+    /// Read one upgrade request head without answering it.
+    ///
+    /// A host that answers plain HTTP before the upgrade (`/healthz`, a refusal for a connection
+    /// with no ticket) reads the head here, decides, and either answers and drops the socket or
+    /// passes the head to [`TcpWebSocket::accept_head`]. The bytes are one request head and its
+    /// `\r\n\r\n`; nothing after it is consumed.
+    pub fn read_handshake(stream: &mut TcpStream) -> Result<String, WireError> {
+        read_headers(stream)
+    }
+
+    /// Complete the upgrade for a head [`TcpWebSocket::read_handshake`] already read.
+    ///
+    /// The target is the one the client asked for; the host has verified whatever identity it
+    /// carries before calling this. A head that is not a WebSocket `GET` is answered with an HTTP
+    /// error here, as [`TcpWebSocket::accept`] does.
+    pub fn accept_head(stream: TcpStream, request: &str) -> Result<(TcpWebSocket, String), WireError> {
+        stream.set_nodelay(true).map_err(io_error)?;
+        let mut stream = stream;
         let request_line = request.split("\r\n").next().unwrap_or_default().to_owned();
         let mut parts = request_line.split_whitespace();
         let method = parts.next().unwrap_or_default();
@@ -82,11 +106,11 @@ impl TcpWebSocket {
             reject(&mut stream, "400 Bad Request", "the upgrade is not a GET with a target");
             return Err(WireError::Protocol(format!("the upgrade request line is not a WebSocket GET: {request_line}")));
         }
-        let Some(key) = header_value(&request, "sec-websocket-key") else {
+        let Some(key) = header_value(request, "sec-websocket-key") else {
             reject(&mut stream, "400 Bad Request", "the upgrade carries no Sec-WebSocket-Key");
             return Err(WireError::Protocol("the upgrade carries no Sec-WebSocket-Key".to_owned()));
         };
-        let version = header_value(&request, "sec-websocket-version");
+        let version = header_value(request, "sec-websocket-version");
         if version.as_deref() != Some("13") {
             reject(&mut stream, "426 Upgrade Required", "this host speaks WebSocket version 13");
             return Err(WireError::Protocol("the upgrade names a WebSocket version this host does not speak".to_owned()));
@@ -95,7 +119,20 @@ impl TcpWebSocket {
             format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", expected_accept(&key));
         stream.write_all(response.as_bytes()).map_err(io_error)?;
         stream.flush().map_err(io_error)?;
-        Ok((TcpWebSocket { stream, closed: false, mask_outgoing: false, expect_masked: true }, target.to_owned()))
+        Ok((TcpWebSocket { stream, closed: false, mask_outgoing: false, expect_masked: true, frame_limit: MAX_WIRE_TEXT }, target.to_owned()))
+    }
+
+    /// The largest frame payload this end carries.
+    pub fn frame_limit(&self) -> usize {
+        self.frame_limit
+    }
+
+    /// Lower the frame cap of this end, for a host that holds a tighter budget than the wire.
+    ///
+    /// The value is clamped to [`MAX_WIRE_TEXT`]: the envelope cannot carry more, and a socket
+    /// that refused less would close connections the wire itself accepts.
+    pub fn set_frame_limit(&mut self, limit: usize) {
+        self.frame_limit = limit.min(MAX_WIRE_TEXT);
     }
 
     /// Another handle on the same connection, for a reader and a writer thread.
@@ -108,6 +145,7 @@ impl TcpWebSocket {
             closed: self.closed,
             mask_outgoing: self.mask_outgoing,
             expect_masked: self.expect_masked,
+            frame_limit: self.frame_limit,
         })
     }
 
@@ -132,8 +170,8 @@ impl TcpWebSocket {
     }
 
     fn write_frame(&mut self, opcode: u8, payload: &[u8]) -> Result<(), WireError> {
-        if payload.len() > MAX_WIRE_TEXT {
-            return Err(WireError::TooLarge { len: payload.len(), limit: MAX_WIRE_TEXT });
+        if payload.len() > self.frame_limit {
+            return Err(WireError::TooLarge { len: payload.len(), limit: self.frame_limit });
         }
         let mut frame = Vec::with_capacity(payload.len().saturating_add(14));
         frame.push(0x80 | (opcode & 0x0f));
@@ -178,8 +216,8 @@ impl TcpWebSocket {
             self.stream.read_exact(&mut bytes).map_err(io_error)?;
             len = u64::from_be_bytes(bytes);
         }
-        if len > MAX_WIRE_TEXT as u64 {
-            return Err(WireError::TooLarge { len: usize::try_from(len).unwrap_or(usize::MAX), limit: MAX_WIRE_TEXT });
+        if len > self.frame_limit as u64 {
+            return Err(WireError::TooLarge { len: usize::try_from(len).unwrap_or(usize::MAX), limit: self.frame_limit });
         }
         if masked != self.expect_masked {
             return Err(WireError::Protocol(if masked { "a server frame must not be masked".to_owned() } else { "a client frame must be masked".to_owned() }));

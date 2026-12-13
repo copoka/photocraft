@@ -6833,6 +6833,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "photocraft-collab-server"
+version = "0.24.6"
+dependencies = [
+ "photocraft-collab-adapter",
+ "photocraft-color",
+ "photocraft-doc",
+ "photocraft-geom",
+ "photocraft-io",
+ "photocraft-raster",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "photocraft-color"
 version = "0.24.6"
 dependencies = [
