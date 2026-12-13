@@ -23,9 +23,10 @@
   `cargo clippy -p photocraft-io --all-targets -- -D warnings` — чисто;
   `rustfmt --check` по двум файлам — чисто.
 - Дрейф `origin/main` `e7b75337f8` влит в truth (`7f0dd6f181`): конфликтов нет,
-  `.github` побайтно `fork/main`. Гейт объединённого дерева: io collab 16/16,
-  адаптер 16 unit + 108 it, сервер 8 it, `photocraft-web` wasm32 + `collab`
-  check — чисто.
+  `.github` побайтно `fork/main`, пин craft-libs — `6bc55e5` (общего контракта
+  в нём нет). Гейт объединённого дерева (и `Cargo.lock` `--locked`): io collab
+  16/16, адаптер 16 unit + 108 it, сервер 8 it, `photocraft-web` wasm32 +
+  `collab` check — чисто.
 - Дальше — общий контракт `craft-crdt`/`craft-libs#160` (Next session §1).
 
 ## 5.49 — 2026-12-13 — приёмка TASK §8: браузерный стенд 3×3, четыре дефекта закрыты
@@ -1378,8 +1379,8 @@
 Truth `collab/integration` несёт инкременты 21–23 и запись 5.50: приёмка
 `docs/collab/acceptance.md` закрыта **8/8**, браузерный стенд `e2e` даёт 3×3
 (Chromium/Firefox/WebKit), стор кабинета хранит историю коммитов
-(`latest`/`versions`/`read`). `.github` побайтно `fork/main`; пин и PR
-#16984/#16985/#21782 не менялись.
+(`latest`/`versions`/`read`). `.github` побайтно `fork/main`; drift-merge
+поднял пин craft-libs до `6bc55e5`; PR #16984/#16985/#21782 не менялись.
 
 1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34) и
