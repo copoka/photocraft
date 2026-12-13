@@ -2,6 +2,28 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.52 — 2026-12-13 — дрейф origin/main `eb94d212d5` (14 коммитов) в truth
+
+- `git fetch origin`: `collab/integration` (`a51a4d29fe`) отставала на 14, впереди
+  85; merge (не rebase) `origin/main` → merge `505a98bf52`, behind 0. Диапазон —
+  precise outer glow: `crates/compose/src/effects*`, `crates/gpu`
+  (`compose.wgsl`, `fx/builders.rs`, `tests/it/parity.rs`), только код и тесты.
+- `.github` в truth побайтно `fork/main` (дифф пуст); `Cargo.toml`/`Cargo.lock`
+  и пины `craft-*` merge не тронул (`b0b8826f`, форк `83724dbd` для
+  `craft-live`/`craft-crdt`). Конфликтов не было.
+- Гейт `agents` (`cargo xtask ci`, env `CRAFT_I18N_DIR`/`CRAFT_FONTS_DIR`):
+  fmt/layers/clippy/panel-commands/… ok; тесты 24570/24571 passed.
+- Один красный — `photocraft-automation::it mcp_wait::a_waited_command_…`:
+  gaussian blur на 6000×6000 отклонён «not enough working memory». Воспроизведён
+  на неизменённом `a51a4d29fe` (отдельный worktree хоста) — среда/бюджет
+  рабочей памяти, не этот merge; пункт Стража не блокирует.
+- Fork `collab/integration` был `0f8cf1781e` (локальный merge не запушен):
+  пуш truth и FF `collab/integration-main-candidate` ключом форка.
+- PR #16984 (`collab/docs`) и #16985 (`collab/adapter`) — MERGEABLE, головы не
+  двигались; PR на truth нет.
+- Дальше: lock-free `TextStore` в `SessionCore`/`Room` (Next session §1), re-pin
+  #8139/#8201 (§2), деплой кабинета (§4).
+
 ## 5.51 — 2026-12-13 — инкремент 24: текст через общий craft-crdt, пин 83724dbd
 
 - Пин RFC-0020: `craft-live`/`craft-crdt` — `copoka/craft-libs` `83724dbd`
