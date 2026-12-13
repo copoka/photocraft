@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.46 — 2026-12-13 — приёмка TASK §101-112 трассирована; 5/8 закрыто, 3 дыры названы инкрементами
+
+- `docs/collab/acceptance.md` (новый, truth): восемь критериев TASK §101-112
+  сверены с кодом и тестами, а не с записями веток. Пять закрыты: два
+  браузера и один тайл, per-user undo после reconnect, reconnect без потерь,
+  commit и PSD round-trip, 100+ МП и лимиты.
+- Три частичны:
+  1) Presence — `seam::Presence` несёт слой и курсор; выделения и вьюпорта
+     нет, а `apps/photocraft-web/src/collab.rs` публикует только слой
+     (`cursor: None`). Инкремент `photocraft-presence-v2`.
+  2) Viewer — релей отвергает viewer'а на submit/undo (`relay.rs:204`), но
+     роль приходит из `Join`/`?role=`, а тикет кабинета подписывает только
+     room/peer/expiry. Инкремент `photocraft-role-ticket` (роль в тикете).
+  3) Кириллица/IME/браузеры — IME-логика покрыта `ime_tests.rs`, но
+     кириллического слоя, Playwright Chromium/Firefox/WebKit и мобильной
+     раскладки нет. Инкремент `photocraft-browser-acceptance`.
+- Перепрогон на `agents` с этой головы: адаптер **119/119** (16 unit + 103 it),
+  сервер **8/8** (2 + 6), io collab **11/11**, `CRAFT_BIG_DOC=1` **1/1**
+  (400 МП: join 0.70 мс, apply 28.05 мс, snapshot 37.50 мс, peak RSS 19.2 МиБ),
+  `CRAFT_BIG_PSD=1` **1/1** (100 МП: commit 3 380 мс, PSD 10 901 282 Б,
+  reopen 1 649 мс, peak RSS 992 МиБ). clippy/layers/fmt — §5.45.
+- Код не менялся; `.github` и пин не тронуты; #16984/#16985 не трогались.
+  Дрейф `origin/main` `f58d30c047` — предок truth (0 позади). Дальше —
+  три инкремента из трассировки, затем общий контракт (Next session §1).
+
 ## 5.45 — 2026-12-13 — docs/collab перенесены в truth; сверка с головами адаптера и листенера; гейт
 
 - Truth `collab/integration` (`3f932cacf0` + docs-коммит) получила `docs/collab`
