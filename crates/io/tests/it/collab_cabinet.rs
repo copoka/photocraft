@@ -1,10 +1,10 @@
 //! The cabinet's side of a live room: the commit store across a restart, the signed participant
-//! identity, and the TLS front door that carries only a verified peer to the relay.
+//! identity, and the TLS front door that carries only a verified identity to the relay.
 //!
 //! The room itself is the adapter's (`collab_host.rs` covers the file's contents); this case
 //! covers what the cabinet owns around it — the file is still there after the process restarted, a
 //! damaged store is refused instead of served, an identity the cabinet did not sign never reaches
-//! the relay, and a signed one arrives with the peer name the relay host reads.
+//! the relay, and a signed one arrives with the peer name and the role the relay host reads.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -116,14 +116,15 @@ fn a_damaged_store_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Only a ticket the cabinet signed for this room names a participant.
+/// Only a ticket the cabinet signed for this room names a participant and the role it was given.
 #[test]
 fn only_a_signed_ticket_names_a_participant() {
     let key = CabinetKey::from_bytes([9; 32]);
     let clock = 1_765_000_000;
-    let target = key.target("alice", "room-1", clock, 600).expect("alice is nameable");
+    let target = key.target("alice", "room-1", Role::Editor, clock, 600).expect("alice is nameable");
     let identity = key.identity_of_target(&target, "room-1", clock + 1).expect("the cabinet signed this target");
     assert_eq!(identity.peer, "alice");
+    assert_eq!(identity.role, Role::Editor, "the ticket names the role the cabinet granted");
     assert_eq!(identity.expires, clock + 600);
 
     assert!(matches!(key.identity_of_target("/session?peer=alice", "room-1", clock), Err(IdentityError::Unsigned)));
@@ -138,7 +139,7 @@ fn only_a_signed_ticket_names_a_participant() {
     );
     assert!(matches!(key.identity_of_target(&target, "room-1", clock + 600), Err(IdentityError::Expired { .. })), "an expired ticket is not an identity");
 
-    let mut edited = key.issue("bob", "room-1", clock + 10).expect("bob is nameable").into_bytes();
+    let mut edited = key.issue("bob", "room-1", Role::Viewer, clock + 10).expect("bob is nameable").into_bytes();
     let last = edited.len() - 1;
     edited[last] = if edited[last] == b'0' { b'1' } else { b'0' };
     assert!(
@@ -146,7 +147,22 @@ fn only_a_signed_ticket_names_a_participant() {
         "an edited MAC is a forgery"
     );
 
-    assert!(matches!(key.target("../etc", "room-1", clock, 60), Err(IdentityError::Peer(_))), "the cabinet refuses a name the host would not serve");
+    assert!(
+        matches!(key.target("../etc", "room-1", Role::Editor, clock, 60), Err(IdentityError::Peer(_))),
+        "the cabinet refuses a name the host would not serve"
+    );
+
+    // The role is inside the MAC: a viewer's ticket with `viewer` swapped for `owner` is a forgery,
+    // so a page cannot promote itself by editing the ticket it carries.
+    let viewer = key.issue("alice", "room-1", Role::Viewer, clock + 60).expect("a viewer ticket");
+    let promoted = viewer.replacen("alice.viewer.", "alice.owner.", 1);
+    assert!(matches!(key.verify(&promoted, "room-1", clock), Err(IdentityError::Forgery)), "the role is signed");
+    let read = key.verify(&viewer, "room-1", clock).expect("the viewer ticket verifies");
+    assert_eq!(read.role, Role::Viewer);
+    let owner = key.issue("alice", "room-1", Role::Owner, clock + 60).expect("an owner ticket");
+    assert_eq!(key.verify(&owner, "room-1", clock).expect("the owner ticket verifies").role, Role::Owner);
+    assert!(matches!(key.verify("alice.editor.60.mac", "room-1", clock), Err(IdentityError::Forgery)), "a role with no MAC is nothing");
+    assert!(matches!(key.verify("alice.editor.not-a-clock.mac", "room-1", clock), Err(IdentityError::Malformed(_))), "the clock is parsed");
     assert!(CabinetKey::from_file(std::path::Path::new("/nonexistent/photocraft-cabinet.key")).is_err(), "a missing key is an error");
 }
 
@@ -179,15 +195,19 @@ fn the_front_door_hands_the_relay_only_a_verified_peer() {
     let mut front =
         TlsFront::bind(key.clone(), "room-1", upstream, &certificate, &private_key, "127.0.0.1:0").expect("the front door binds on the fixture pair");
 
-    let target = key.target("alice", "room-1", now(), 600).expect("alice is nameable");
+    let target = key.target("alice", "room-1", Role::Owner, now(), 600).expect("alice is nameable");
     let reply = over_tls(front.addr(), &format!("GET {target} HTTP/1.1\r\nhost: localhost\r\nupgrade: websocket\r\n\r\n"));
     assert!(reply.starts_with("HTTP/1.1 101"), "a signed identity is served: {reply:?}");
     assert!(reply.ends_with("hello from the relay"), "the door is a pipe after the head");
     let head = heard.recv_timeout(Duration::from_secs(5)).expect("the relay heard the upgrade");
-    assert!(head.starts_with("GET /session?peer=alice HTTP/1.1"), "the relay reads the verified name: {head:?}");
-    assert!(!head.contains("ticket="), "the relay never sees the ticket");
+    assert!(head.starts_with("GET /session?peer=alice&ticket=alice.owner."), "the relay reads the verified identity: {head:?}");
+    assert_eq!(
+        head,
+        format!("GET {target} HTTP/1.1\r\nhost: localhost\r\nupgrade: websocket\r\n\r\n"),
+        "the verified head is passed on unchanged, so the role survives the hop"
+    );
 
-    for refused in ["/session?peer=mallory".to_owned(), key.target("alice", "room-1", now() - 100_000, 10).expect("a stale target")] {
+    for refused in ["/session?peer=mallory".to_owned(), key.target("alice", "room-1", Role::Owner, now() - 100_000, 10).expect("a stale target")] {
         let reply = over_tls(front.addr(), &format!("GET {refused} HTTP/1.1\r\nhost: localhost\r\n\r\n"));
         assert!(reply.starts_with("HTTP/1.1 403"), "an identity the cabinet did not sign is refused: {reply:?}");
         assert!(!reply.contains("hello from the relay"), "the refusal never reached the relay");

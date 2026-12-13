@@ -83,6 +83,12 @@ impl SessionCore {
         self.role
     }
 
+    /// Take the relay's answer as the replica's role. The caller's role is a claim; a deployment
+    /// grants it from the cabinet's signed ticket, so the join's answer is the one to keep.
+    pub(crate) fn set_role(&mut self, role: Role) {
+        self.role = role;
+    }
+
     pub(crate) fn replica(&self) -> u8 {
         self.replica
     }
@@ -222,7 +228,7 @@ impl DocSession {
     pub fn attach(peer: &str, actor: Actor, role: Role, undo_steps: usize, mut transport: Box<dyn Session>) -> Result<DocSession, Refusal> {
         let join = transport.join(role, None)?;
         let doc = join.document.clone().ok_or_else(|| Refusal::new(RefusalCode::Resync, "the relay joined without a document"))?;
-        let mut session = DocSession { doc, core: SessionCore::new(peer.to_owned(), actor, role, join.replica, join.version, undo_steps), transport };
+        let mut session = DocSession { doc, core: SessionCore::new(peer.to_owned(), actor, join.role, join.replica, join.version, undo_steps), transport };
         // A fresh join replays history this actor did not make, so nothing here is undoable.
         session.core.apply(&mut session.doc, &join.replay, false)?;
         session.core.ensure_current(join.version)?;
@@ -254,7 +260,7 @@ impl DocSession {
         if join.document.is_some() {
             return Err(Refusal::new(RefusalCode::Resync, "the relay answered an incremental join with a document; this transport carries no document codec"));
         }
-        let mut session = DocSession { doc, core: SessionCore::new(peer.to_owned(), actor, role, join.replica, since, undo_steps), transport };
+        let mut session = DocSession { doc, core: SessionCore::new(peer.to_owned(), actor, join.role, join.replica, since, undo_steps), transport };
         session.core.apply(&mut session.doc, &join.replay, false)?;
         session.core.ensure_current(join.version)?;
         session.presence_updates()?;

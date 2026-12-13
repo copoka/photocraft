@@ -337,11 +337,14 @@ impl BrowserSession {
             }
         };
         match answer {
-            ServerMsg::Joined { version, replica, replay, document, .. } => {
+            ServerMsg::Joined { version, replica, role, replay, document, .. } => {
                 let Flight::Joining { record } = self.flight else {
                     let refusal = self.unexpected("join");
                     return Err(refusal);
                 };
+                // The relay's answer is the role: the cabinet's ticket granted it, and the claim
+                // this replica sent is only a claim.
+                self.core.set_role(role);
                 let mut deliveries = Vec::with_capacity(replay.len());
                 for delivery in replay {
                     deliveries.push(delivery.into_delivery_with(&mut *self.codec).map_err(wire_refusal)?);

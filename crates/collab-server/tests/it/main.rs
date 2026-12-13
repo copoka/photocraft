@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use photocraft_collab_adapter::{Actor, DocSession, MockRelay, Role, TcpWebSocket, Wire, WireSession, diff};
+use photocraft_collab_adapter::{Actor, DocSession, Edit, Intent, MockRelay, RefusalCode, Role, Session, TcpWebSocket, Wire, WireSession, diff};
 use photocraft_collab_server::{Config, Limits, Server, unix_now};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerId};
@@ -61,7 +61,7 @@ fn host(relay: &MockRelay, limits: Limits) -> Server {
 
 /// An authenticated client: the cabinet issues the ticket, the door verifies it, the relay joins.
 fn dial(server: &Server, peer: &str, starting: &Document, actor: Actor, role: Role) -> DocSession {
-    let url = server.url(peer, unix_now(), TTL).expect("the cabinet issues a ticket");
+    let url = server.url(peer, role, unix_now(), TTL).expect("the cabinet issues a ticket");
     let socket = TcpWebSocket::connect(&url).expect("the door upgrades a signed connection");
     DocSession::join_from(starting.clone(), peer, actor, role, 200, Box::new(WireSession::new(Box::new(socket))), 0).expect("the join answers")
 }
@@ -92,6 +92,61 @@ fn wait_for(what: &str, mut read: impl FnMut() -> u64, expected: u64) {
         assert!(Instant::now() <= deadline, "the listener never reached {expected} {what}");
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+/// The ticket decides the role, and a viewer's every write channel is refused on the relay's own
+/// authority: the join's claim is ignored, the tile delta, the undo and the commit never reach the
+/// document, and nothing is sequenced.
+#[test]
+fn the_ticket_decides_the_role_and_a_viewer_cannot_write() {
+    let relay = MockRelay::new(base());
+    let server = host(&relay, Limits::default());
+    let starting = relay.document().expect("the relay holds a document");
+    let layer = starting.layers[0].id;
+
+    // The cabinet signs a viewer; the page asks to join as the owner.
+    let url = server.url("mallory", Role::Viewer, unix_now(), TTL).expect("the cabinet signs a viewer");
+    let socket = TcpWebSocket::connect(&url).expect("the door upgrades a signed connection");
+    let mut wire = WireSession::new(Box::new(socket));
+    let join = wire.join(Role::Owner, Some(0)).expect("the relay answers the join");
+    assert_eq!(join.role, Role::Viewer, "the answer is the ticket's role, not the join's claim");
+    assert_eq!(relay.roles().get("mallory"), Some(&Role::Viewer), "the room holds the granted role");
+
+    // The tile delta channel.
+    let stroke_edit = Edit { label: "paint.stroke".to_owned(), intent: Intent::Edit, changes: stroke(&starting, layer, 10, 10, RED) };
+    assert_eq!(wire.submit(stroke_edit, 0).expect_err("a viewer's stroke").code, RefusalCode::ReadOnly);
+    // The undo channel is a submission too, and is refused the same way.
+    let undo = Edit { label: "paint.undo".to_owned(), intent: Intent::Undo, changes: stroke(&starting, layer, 10, 10, RED) };
+    assert_eq!(wire.submit(undo, 0).expect_err("a viewer's undo").code, RefusalCode::ReadOnly);
+    // The commit channel belongs to the owner.
+    assert_eq!(wire.commit().expect_err("a viewer's commit").code, RefusalCode::NotOwner);
+    assert_eq!(relay.head(), 0, "nothing a viewer sent was sequenced");
+    assert!(same(&relay.document().expect("the document"), &starting), "the document is untouched");
+
+    // The same ticket read as a viewer is a viewer even when the client asks for more: the role is
+    // signed, so a page cannot promote itself by editing the URL or the join.
+    assert_eq!(wire.peers().iter().find(|peer| peer.id == "mallory").map(|peer| peer.role), Some(Role::Viewer));
+}
+
+/// An editor's ticket writes and cannot commit: the commit is the owner's act, and the relay says
+/// so before the sink runs.
+#[test]
+fn an_editor_ticket_writes_and_does_not_commit() {
+    let relay = MockRelay::new(base());
+    let server = host(&relay, Limits::default());
+    let starting = relay.document().expect("the relay holds a document");
+    let layer = starting.layers[0].id;
+
+    let url = server.url("alice", Role::Editor, unix_now(), TTL).expect("the cabinet signs an editor");
+    let socket = TcpWebSocket::connect(&url).expect("the door upgrades a signed connection");
+    let mut wire = WireSession::new(Box::new(socket));
+    let join = wire.join(Role::Editor, Some(0)).expect("the relay answers the join");
+    assert_eq!(join.role, Role::Editor, "the replica is told the role the relay holds");
+
+    let edit = Edit { label: "paint.stroke".to_owned(), intent: Intent::Edit, changes: stroke(&starting, layer, 10, 10, RED) };
+    wire.submit(edit, 0).expect("an editor writes");
+    assert_eq!(relay.head(), 1, "the editor's stroke was sequenced");
+    assert_eq!(wire.commit().expect_err("an editor cannot commit").code, RefusalCode::NotOwner);
 }
 
 /// Two authenticated clients meet in one room through the door: a stroke travels, a second stroke
@@ -147,8 +202,8 @@ fn an_unsigned_expired_or_forged_ticket_is_refused_before_the_upgrade() {
     let key = key();
     let relay = MockRelay::new(base());
     let server = host(&relay, Limits::default());
-    let expired = key.issue("alice", ROOM, now.saturating_sub(1)).expect("an expired ticket");
-    let forged = key.issue("alice", "another-room", now.saturating_add(TTL)).expect("a ticket for another room");
+    let expired = key.issue("alice", ROOM, Role::Editor, now.saturating_sub(1)).expect("an expired ticket");
+    let forged = key.issue("alice", "another-room", Role::Editor, now.saturating_add(TTL)).expect("a ticket for another room");
 
     for target in ["/session?peer=alice".to_owned(), format!("/session?peer=alice&ticket={expired}"), format!("/session?peer=alice&ticket={forged}")] {
         let response = http(server.addr(), &upgrade_request(&target));
@@ -173,7 +228,7 @@ fn the_connection_limit_turns_the_next_dial_away() {
     let health = http(server.addr(), "GET /healthz HTTP/1.1\r\nHost: relay\r\n\r\n");
     assert!(health.contains("\"connections\":1"), "health names the slot the peer holds: {health:?}");
 
-    let bob = server.url("bob", unix_now(), TTL).expect("a valid ticket");
+    let bob = server.url("bob", Role::Editor, unix_now(), TTL).expect("a valid ticket");
     let target = bob.strip_prefix(&format!("ws://{}", server.addr())).expect("the target the url carries");
     let response = http(server.addr(), &upgrade_request(target));
     assert!(response.starts_with("HTTP/1.1 503"), "a full room answers 503, got {response:?}");
@@ -189,7 +244,7 @@ fn the_connection_limit_turns_the_next_dial_away() {
 fn a_frame_over_the_cap_closes_the_connection() {
     let relay = MockRelay::new(base());
     let server = host(&relay, Limits { max_connections: 4, max_frame_bytes: 4096, ..Limits::default() });
-    let url = server.url("mallory", unix_now(), TTL).expect("a valid ticket");
+    let url = server.url("mallory", Role::Editor, unix_now(), TTL).expect("a valid ticket");
     let mut socket = TcpWebSocket::connect(&url).expect("the door upgrades a signed connection");
 
     socket.send(&vec![0x20u8; 8192]).expect("the oversized frame leaves the client");

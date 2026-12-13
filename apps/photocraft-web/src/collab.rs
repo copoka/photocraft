@@ -49,9 +49,11 @@ pub struct SessionQuery {
     pub actor: u64,
     /// An explicit relay base URL (`ws://`/`wss://`, `wsUrl`), for the cabinet and conformance.
     pub relay: Option<String>,
-    /// A viewer reads and shows presence; anything else edits.
+    /// The page claims to be a viewer (`role=viewer`). A claim, not an authority: the cabinet's
+    /// signed ticket names the real role, and the relay answers the join with it.
     pub viewer: bool,
-    /// The cabinet named this peer the document's owner (`role=owner`), so it may commit.
+    /// The page claims the cabinet named this peer the document's owner (`role=owner`). The
+    /// relay grants a commit only from the role in the ticket, so a claim cannot promote a page.
     pub owner: bool,
 }
 
@@ -75,9 +77,10 @@ impl SessionQuery {
     /// Parse `?host=parent&room=…&author=…[&relay=…|&ws=…][&role=viewer|owner]`.
     ///
     /// Returns `None` unless the page is an embedded cabinet page with a room and an author, so
-    /// an ordinary single-user URL is never treated as a session. `role=owner` makes the replica
-    /// the document's owner (and the one that may commit for the cabinet); `role=viewer` reads
-    /// only; anything else edits.
+    /// an ordinary single-user URL is never treated as a session. `role=` is only the **claim** the
+    /// replica sends with its join (`owner` asks for a commit too, `viewer` reads only, anything
+    /// else edits): the cabinet's ticket carries the role it granted, the relay answers the join
+    /// with that role, and the lane gates on the answer — so an edited URL is not a promotion.
     pub fn parse(query: &str) -> Option<SessionQuery> {
         let mut host = None;
         let mut room = None;
@@ -569,7 +572,7 @@ mod lane {
             }
         }
 
-        /// The relay's role for this peer once joined, the query's role before that.
+        /// The relay's role for this peer once joined, the query's claim before that.
         fn role(&self) -> Role {
             self.session.as_ref().map(BrowserSession::role).unwrap_or(if self.query.viewer {
                 Role::Viewer
@@ -689,14 +692,16 @@ mod lane {
             let Some(st) = engine.active() else { return };
             let Some(socket) = self.socket.take() else { return };
             let doc = (**st.doc()).clone();
-            let role = if self.query.viewer {
+            // The claim the join carries. It is not authority: the relay holds the role from the
+            // cabinet's ticket and answers with it, and the session adopts the answer.
+            let claim = if self.query.viewer {
                 Role::Viewer
             } else if self.query.owner {
                 Role::Owner
             } else {
                 Role::Editor
             };
-            match BrowserSession::join_from(doc, &self.query.peer, Actor(self.query.actor), role, 200, socket, 0) {
+            match BrowserSession::join_from(doc, &self.query.peer, Actor(self.query.actor), claim, 200, socket, 0) {
                 Ok(session) => {
                     self.bound = Some(session.doc.id);
                     self.queue.bind(session.doc.id);
@@ -954,6 +959,12 @@ mod lane {
                 self.bridge.commit_failed(request.id.as_deref(), "the replica is not joined");
                 return;
             };
+            // The granted role decides, not the page: a viewer or an editor cannot spend the
+            // owner's commit, and the host is told before a request leaves.
+            if !session.role().may_commit() {
+                self.bridge.commit_failed(request.id.as_deref(), "only the owner commits the document for the cabinet");
+                return;
+            }
             match session.commit() {
                 Ok(committed) => {
                     let size = committed.bytes.len() as u64;

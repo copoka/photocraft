@@ -90,6 +90,29 @@ fn a_viewer_is_refused_before_the_edit_leaves_the_process_and_by_the_relay() {
     assert_eq!(relay.head(), 0);
 }
 
+/// A grant is the relay's own authority: the role in the join is a claim, and a peer granted
+/// `Viewer` stays one however it asks to join. This is the shape a deployment has after the door
+/// verified the cabinet's ticket.
+#[test]
+fn a_granted_role_outlives_the_join_claim() {
+    let relay = MockRelay::new(base());
+    let layer = relay.document().expect("the relay holds a document").layers[0].id;
+    let starting = relay.document().expect("the relay holds a document");
+    relay.grant("mallory", Role::Viewer);
+
+    let mut raw = relay.connect("mallory");
+    let join = raw.join(Role::Owner, None).expect("the relay answers the join");
+    assert_eq!(join.role, Role::Viewer, "the relay answers with the granted role");
+    assert_eq!(relay.roles().get("mallory"), Some(&Role::Viewer), "the room holds the grant");
+    let refused = raw.submit(Edit::new("paint.stroke", stroke(&starting, layer, 10, 10, RED)), 0).expect_err("a viewer was granted, not an owner");
+    assert_eq!(refused.code, RefusalCode::ReadOnly);
+    assert_eq!(relay.head(), 0);
+
+    // A replica built on the claim adopts the answer: its own gate is the granted role too.
+    let session = DocSession::attach("mallory", Actor(9), Role::Owner, 20, Box::new(relay.connect("mallory"))).expect("the grant answers the join");
+    assert_eq!(session.role(), Role::Viewer, "the replica does not keep the claim it was built with");
+}
+
 /// A reconnect replays only the operations the replica missed.
 #[test]
 fn a_reconnect_replays_what_the_peer_missed() {

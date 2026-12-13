@@ -286,6 +286,9 @@ pub enum ServerMsg {
         id: u64,
         version: u64,
         replica: u8,
+        /// The role the relay holds for this peer. A deployment grants it from the cabinet's
+        /// signed ticket, so the answer — not the request — is the authoritative role.
+        role: Role,
         replay: Vec<WireDelivery>,
         peers: Vec<Peer>,
         /// Base64 document image from [`crate::codec::DocumentCodec`]; `None` on an incremental
@@ -402,7 +405,7 @@ pub fn joined_with(id: u64, join: Join, codec: &mut dyn DocumentCodec) -> Result
     for delivery in &join.replay {
         replay.push(WireDelivery::from_delivery_with(delivery, codec)?);
     }
-    Ok(ServerMsg::Joined { id, version: join.version, replica: join.replica, replay, peers: join.peers, document })
+    Ok(ServerMsg::Joined { id, version: join.version, replica: join.replica, role: join.role, replay, peers: join.peers, document })
 }
 
 /// Build the wire's answer to a submission.

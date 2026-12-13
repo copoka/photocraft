@@ -77,6 +77,24 @@ impl MockRelay {
         MockClient { room: Arc::clone(&self.room), peer: peer.to_owned(), replica: 0, started: false }
     }
 
+    /// Grant `peer` a role on the relay's own authority.
+    ///
+    /// A deployment calls this after it has verified who the peer is: the cabinet's signed ticket
+    /// names the role, and the door hands it here before the connection speaks a frame. A granted
+    /// peer's joins take the granted role whatever the client asked for, so a viewer that claims
+    /// `Owner` in its join still reads and does not write. A peer with no grant keeps the role its
+    /// join names — that is the in-process conformance double, not a deployment.
+    pub fn grant(&self, peer: &str, role: Role) {
+        let Ok(mut room) = lock(&self.room) else { return };
+        room.granted.insert(peer.to_owned(), role);
+        // The door may grant before or after a join (a reconnect re-grants): the room's role for
+        // a peer is the granted one from the moment the grant arrives. Presence keeps the role it
+        // stamped; the next presence frame reads the room.
+        if room.roles.contains_key(peer) {
+            room.roles.insert(peer.to_owned(), role);
+        }
+    }
+
     /// The relay's copy of the document after every sequenced edit.
     pub fn document(&self) -> Option<Document> {
         lock(&self.room).ok().map(|room| room.doc.clone())
@@ -183,6 +201,9 @@ impl Session for MockClient {
         // A peer that cannot be served its version has not joined, so it must not take a replica
         // number with it: a refused join would otherwise burn an identity for good.
         let replica = room.replica_of(&self.peer)?;
+        // The granted role wins over the join's claim; without a grant (the in-process double)
+        // the join's role is the room's answer.
+        let role = room.granted.get(&self.peer).copied().unwrap_or(role);
         room.roles.insert(self.peer.clone(), role);
         self.replica = replica;
         self.started = true;
@@ -193,7 +214,7 @@ impl Session for MockClient {
             None => Vec::new(),
             Some(from) => room.journal_after(from),
         };
-        Ok(Join { version: room.head, replica, document, replay, peers: room.peers() })
+        Ok(Join { version: room.head, replica, role, document, replay, peers: room.peers() })
     }
 
     fn submit(&mut self, edit: Edit, base: u64) -> Result<Accepted, Refusal> {
@@ -246,6 +267,9 @@ struct Room {
     /// The highest version a compacted journal dropped: a peer behind it cannot be served.
     first_served: u64,
     roles: BTreeMap<String, Role>,
+    /// The roles the cabinet granted, by peer. A granted role is the room's answer at join; a peer
+    /// with no entry keeps the role its join names, which only the in-process double allows.
+    granted: BTreeMap<String, Role>,
     presence: PresenceBoard,
     /// The presence entries in publish order, capped at [`PRESENCE_HISTORY`].
     presence_events: Vec<PresenceEntry>,
@@ -264,6 +288,7 @@ impl Room {
             journal: Vec::new(),
             first_served: 0,
             roles: BTreeMap::new(),
+            granted: BTreeMap::new(),
             presence: PresenceBoard::new(),
             presence_events: Vec::new(),
             replicas: BTreeMap::new(),

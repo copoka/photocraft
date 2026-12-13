@@ -276,6 +276,10 @@ pub struct Join {
     pub version: u64,
     /// The identity space the relay granted this peer for the layers it creates (constraint 3).
     pub replica: u8,
+    /// The role the relay holds for this peer. It is the relay's answer, not the caller's claim:
+    /// a deployment grants it from the cabinet's signed ticket ([`Role`] in a token), so a client
+    /// that asked for another role is told the one it has and its replica gates on that.
+    pub role: Role,
     /// The relay's document at [`Join::version`], sent when the peer joined from the document
     /// (`since = None`) or resynced because the journal could not serve its point. `None` on an
     /// incremental reconnect: the peer already holds the document and only needs the tail.

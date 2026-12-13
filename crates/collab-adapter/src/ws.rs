@@ -142,7 +142,7 @@ impl Session for WireSession {
     fn join(&mut self, role: Role, since: Option<u64>) -> Result<Join, Refusal> {
         let id = self.next_id();
         match self.request(ClientMsg::Join { id, role, since })? {
-            ServerMsg::Joined { version, replica, replay, peers, document, .. } => {
+            ServerMsg::Joined { version, replica, role, replay, peers, document, .. } => {
                 let mut deliveries = Vec::with_capacity(replay.len());
                 for delivery in replay {
                     deliveries.push(delivery.into_delivery_with(&mut *self.codec).map_err(wire_refusal)?);
@@ -155,7 +155,7 @@ impl Session for WireSession {
                     None => None,
                 };
                 self.peers = peers.clone();
-                Ok(Join { version, replica, document, replay: deliveries, peers })
+                Ok(Join { version, replica, role, document, replay: deliveries, peers })
             }
             other => Err(unexpected(other, "join")),
         }

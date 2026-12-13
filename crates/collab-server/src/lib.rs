@@ -9,7 +9,7 @@
 //! [`photocraft_collab_adapter::ws::RelayHost`] put it on a socket for the conformance cases. What
 //! a deployment still needs in front of that socket is here:
 //!
-//! * a **ticket door** — the cabinet's signed identity (`peer.expiry.mac`, the format
+//! * a **ticket door** — the cabinet's signed identity (`peer.role.expiry.mac`, the format
 //!   [`photocraft_io::collab_cabinet::CabinetKey`] issues and `TlsFront` verifies) is checked
 //!   before the WebSocket upgrade, so a connection without it never becomes a relay peer;
 //! * **health and metrics before the upgrade** — `/healthz` and `/metrics` answer plain HTTP

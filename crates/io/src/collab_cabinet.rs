@@ -7,13 +7,15 @@
 //!   sink fills is drained into it, and `latest` hands the bytes back after the process restarted —
 //!   and refuses a store whose file and manifest disagree instead of serving a damaged file;
 //! * [`CabinetKey`] signs the participant identity the cabinet authenticated. The relay host trusts
-//!   `?peer=` only because the cabinet put it there: a ticket names the peer, the room and an
-//!   expiry, and a name, room or expiry the cabinet did not sign is refused;
+//!   `?peer=` only because the cabinet put it there: a ticket names the peer, the room, the role
+//!   and an expiry, and a name, room, role or expiry the cabinet did not sign is refused. The role
+//!   lives in the ticket because it is the cabinet's decision, not the client's: a page that
+//!   claims `role=owner` is still a viewer if the ticket says so;
 //! * [`TlsFront`] is the TLS listener in front of the relay's plain socket. It reads the
 //!   certificate and the key once at startup, terminates TLS (rustls over the `ring` provider the
-//!   workspace already builds), verifies the ticket of the upgrade request and hands the relay a
-//!   settled connection whose target carries only the verified peer. The wire and the adapter's
-//!   contract do not change.
+//!   workspace already builds), verifies the ticket of the upgrade request and hands the relay the
+//!   verified head unchanged, so the relay's own door re-reads the same ticket and takes the peer
+//!   and the granted role from it. The wire and the adapter's contract do not change.
 //!
 //! The MAC is keyed BLAKE3, not a public-key signature: the key stays on the cabinet's server side
 //! and never enters a URL, a log or an error. A refused connection answers a bare `403`.
@@ -33,6 +35,8 @@ use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::pem::PemObject;
 use rustls::{ServerConnection, StreamOwned};
 use thiserror::Error;
+
+use photocraft_collab_adapter::Role;
 
 use crate::collab_commit::{CommitFile, CommitFormat};
 
@@ -214,37 +218,40 @@ impl CabinetKey {
         Ok(CabinetKey(key))
     }
 
-    /// Sign `peer` for `room` until `expires` (Unix seconds) and return the ticket.
+    /// Sign `peer` for `room` at `role` until `expires` (Unix seconds) and return the ticket.
     ///
     /// A name the relay host would not serve is refused here, where the cabinet still knows whom
     /// it authenticated, rather than at the door.
-    pub fn issue(&self, peer: &str, room: &str, expires: u64) -> Result<String, IdentityError> {
+    pub fn issue(&self, peer: &str, room: &str, role: Role, expires: u64) -> Result<String, IdentityError> {
         narrow_peer(peer)?;
-        Ok(format!("{peer}.{expires}.{}", self.mac(room, peer, expires)))
+        Ok(format!("{peer}.{}.{expires}.{}", role_name(role), self.mac(room, peer, role_name(role), expires)))
     }
 
     /// Check a ticket against the room and the clock and return the identity it carries.
     pub fn verify(&self, ticket: &str, room: &str, now: u64) -> Result<SignedIdentity, IdentityError> {
         let mut parts = ticket.split('.');
-        let (Some(peer), Some(expires), Some(mac), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        let (Some(peer), Some(role), Some(expires), Some(mac), None) = (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) else {
             return Err(IdentityError::Malformed(ticket.chars().take(64).collect()));
         };
         let expires: u64 = expires.parse().map_err(|_| IdentityError::Malformed(ticket.chars().take(64).collect()))?;
         narrow_peer(peer)?;
-        // The MAC is checked before the clock: an expired ticket the cabinet did not sign is a
-        // forgery, and that is the reason worth reporting.
-        if !constant_time_eq(mac, &self.mac(room, peer, expires)) {
+        // The MAC is checked before the clock and before the role is read: an expired or edited
+        // ticket the cabinet did not sign is a forgery, and that is the reason worth reporting.
+        if !constant_time_eq(mac, &self.mac(room, peer, role, expires)) {
             return Err(IdentityError::Forgery);
         }
+        let Some(role) = parse_role(role) else {
+            return Err(IdentityError::Malformed(ticket.chars().take(64).collect()));
+        };
         if now >= expires {
             return Err(IdentityError::Expired { expires, now });
         }
-        Ok(SignedIdentity { peer: peer.to_owned(), expires })
+        Ok(SignedIdentity { peer: peer.to_owned(), role, expires })
     }
 
     /// The upgrade target of a participant the cabinet just authenticated: `/session?peer=…&ticket=…`.
-    pub fn target(&self, peer: &str, room: &str, now: u64, ttl: u64) -> Result<String, IdentityError> {
-        let ticket = self.issue(peer, room, now.saturating_add(ttl))?;
+    pub fn target(&self, peer: &str, room: &str, role: Role, now: u64, ttl: u64) -> Result<String, IdentityError> {
+        let ticket = self.issue(peer, room, role, now.saturating_add(ttl))?;
         Ok(format!("/session?peer={peer}&ticket={ticket}"))
     }
 
@@ -265,12 +272,14 @@ impl CabinetKey {
         Ok(identity)
     }
 
-    fn mac(&self, room: &str, peer: &str, expires: u64) -> String {
-        let mut input = Vec::with_capacity(48 + room.len() + peer.len());
-        input.extend_from_slice(b"photocraft-identity-1\0");
+    fn mac(&self, room: &str, peer: &str, role: &str, expires: u64) -> String {
+        let mut input = Vec::with_capacity(56 + room.len() + peer.len());
+        input.extend_from_slice(b"photocraft-identity-2\0");
         input.extend_from_slice(room.as_bytes());
         input.push(0);
         input.extend_from_slice(peer.as_bytes());
+        input.push(0);
+        input.extend_from_slice(role.as_bytes());
         input.push(0);
         input.extend_from_slice(&expires.to_be_bytes());
         blake3::keyed_hash(&self.0, &input).to_hex().to_string()
@@ -288,6 +297,9 @@ impl std::fmt::Debug for CabinetKey {
 pub struct SignedIdentity {
     /// The participant the cabinet authenticated.
     pub peer: String,
+    /// What the cabinet lets this participant do. A viewer reads and shows presence; the relay
+    /// refuses its edits, its undo and a commit from it before anything is sequenced.
+    pub role: Role,
     /// Unix seconds after which the ticket is not an identity any more.
     pub expires: u64,
 }
@@ -306,7 +318,7 @@ pub enum IdentityError {
     /// A name the relay's host would refuse.
     #[error("the cabinet does not name {0:?} as a participant")]
     Peer(String),
-    /// A ticket that is not `peer.expiry.mac` with a numeric expiry.
+    /// A ticket that is not `peer.role.expiry.mac` with a role this build knows and a numeric expiry.
     #[error("the ticket {0:?} is malformed")]
     Malformed(String),
     /// An upgrade target with a name but no ticket.
@@ -339,6 +351,25 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
     left.len() == right.len() && left.bytes().zip(right.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
+/// The role as the ticket and the page spell it.
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Viewer => "viewer",
+        Role::Editor => "editor",
+        Role::Owner => "owner",
+    }
+}
+
+/// The role a signed ticket names, if it names one this build knows.
+fn parse_role(name: &str) -> Option<Role> {
+    match name {
+        "viewer" => Some(Role::Viewer),
+        "editor" => Some(Role::Editor),
+        "owner" => Some(Role::Owner),
+        _ => None,
+    }
+}
+
 /// Why the front door could not be built.
 #[derive(Debug, Error)]
 pub enum FrontError {
@@ -369,11 +400,13 @@ pub enum FrontError {
 /// The TLS listener in front of the relay's plain socket.
 ///
 /// The cabinet terminates TLS and authenticates the user; the relay's socket speaks `ws://` and
-/// trusts the peer name in its target because nothing reaches it without this door. The door reads
-/// the upgrade head, verifies the cabinet's ticket against the room, and only then dials the relay
-/// and writes the head with the verified name — a bare `?peer=`, an expired or forged ticket and a
-/// ticket for another room answer `403` and never reach the relay. After the head the door is a
-/// byte pipe, so the wire and the relay stay exactly as they were.
+/// trusts the peer name and the role in the ticket because nothing reaches it without this door.
+/// The door reads the upgrade head and verifies the cabinet's ticket against the room — a bare
+/// `?peer=`, an expired or forged ticket and a ticket for another room answer `403` and never
+/// reach the relay. A verified head is passed on as it is: the relay's own door checks the same
+/// ticket again and takes the peer and the granted role from it, so an identity cannot be split
+/// across the hop. After the head the door is a byte pipe, so the wire and the relay stay exactly
+/// as they were.
 pub struct TlsFront {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -461,9 +494,11 @@ fn serve(socket: TcpStream, config: Arc<ServerConfig>, key: &CabinetKey, room: &
     let Ok(connection) = ServerConnection::new(config) else { return };
     let mut tls = StreamOwned::new(connection, socket);
     let Ok(head) = read_head(&mut tls) else { return refuse(&mut tls) };
-    let Some(target) = head.lines().next().and_then(|line| line.split_whitespace().nth(1)) else { return refuse(&mut tls) };
-    let Ok(identity) = key.identity_of_target(target, room, now()) else { return refuse(&mut tls) };
-    let Some(rewritten) = rewritten_head(&head, &identity.peer) else { return refuse(&mut tls) };
+    let Ok(target) = head.lines().next().and_then(|line| line.split_whitespace().nth(1)).ok_or(()) else { return refuse(&mut tls) };
+    if key.identity_of_target(target, room, now()).is_err() {
+        return refuse(&mut tls);
+    }
+    let Some(rewritten) = forwarded_head(&head) else { return refuse(&mut tls) };
     let Ok(mut up) = TcpStream::connect(upstream) else { return refuse(&mut tls) };
     if up.write_all(rewritten.as_bytes()).and_then(|()| up.flush()).is_err() {
         return refuse(&mut tls);
@@ -490,16 +525,19 @@ fn read_head(tls: &mut impl Read) -> Result<String, io::Error> {
     Err(io::Error::new(io::ErrorKind::InvalidData, "the request head never ends"))
 }
 
-/// The head the relay is given: the cabinet's verified name in the target, and no ticket — the
-/// relay reads `?peer=`, as it always has.
-fn rewritten_head(head: &str, peer: &str) -> Option<String> {
-    let (request_line, headers) = head.split_once("\r\n")?;
+/// The head the relay is given: the one the door verified, unchanged.
+///
+/// The relay's own door verifies the same ticket and takes the peer **and the role** from it, so
+/// the door must not strip either: rewriting the target down to `?peer=` would leave the relay
+/// with a name it has to trust and no role at all. Only the shape of the request is checked here.
+fn forwarded_head(head: &str) -> Option<String> {
+    let request_line = head.split("\r\n").next()?;
     let mut parts = request_line.split_whitespace();
-    let (Some("GET"), Some(_), Some(version)) = (parts.next(), parts.next(), parts.next()) else { return None };
+    let (Some("GET"), Some(_), Some(_)) = (parts.next(), parts.next(), parts.next()) else { return None };
     if parts.next().is_some() {
         return None;
     }
-    Some(format!("GET /session?peer={peer} {version}\r\n{headers}"))
+    Some(head.to_owned())
 }
 
 /// Answer `403` and end the TLS stream politely: no reason, no document, no key.

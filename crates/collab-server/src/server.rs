@@ -13,8 +13,10 @@
 //!   valid ticket never becomes a relay peer. Only then is the socket upgraded and handed to a
 //!   [`RelayService`] on its own thread.
 //!
-//! The door trusts nothing else: the peer name comes from the verified ticket, never from the
-//! query, and a refusal names a fixed reason instead of echoing the target. Nothing in this crate
+//! The door trusts nothing else: the peer name **and the role** come from the verified ticket,
+//! never from the query and never from the client's join — the relay is granted the role before
+//! the first frame, and it refuses a viewer's tile delta, undo and commit on that grant. A refusal
+//! names a fixed reason instead of echoing the target. Nothing in this crate
 //! logs — no document bytes, no ticket, no peer list leave through a print or a panic message.
 //!
 //! ## Limits
@@ -40,7 +42,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use photocraft_collab_adapter::wire::{MAX_WIRE_TEXT, WireError};
-use photocraft_collab_adapter::{DocumentCodec, MockRelay, NoCodec, RelayService, TcpWebSocket, Wire};
+use photocraft_collab_adapter::{DocumentCodec, MockRelay, NoCodec, RelayService, Role, TcpWebSocket, Wire};
 use photocraft_io::collab_cabinet::{CabinetKey, IdentityError};
 
 use crate::door::{self, Route};
@@ -192,10 +194,12 @@ impl Server {
 
     /// The URL a peer the cabinet authenticated dials, with a ticket valid for `ttl` seconds.
     ///
-    /// The ticket is the cabinet's `peer.expiry.mac`; the caller issues it the way it issues one
-    /// for [`TlsFront`](photocraft_io::collab_cabinet::TlsFront), from the same key.
-    pub fn url(&self, peer: &str, now: u64, ttl: u64) -> Result<String, IdentityError> {
-        let target = self.room.key.target(peer, &self.room.room, now, ttl)?;
+    /// The ticket is the cabinet's `peer.role.expiry.mac`; the caller issues it the way it issues
+    /// one for [`TlsFront`](photocraft_io::collab_cabinet::TlsFront), from the same key. The role
+    /// is the cabinet's decision: the relay grants it from this ticket and ignores what the client
+    /// claims in its join.
+    pub fn url(&self, peer: &str, role: Role, now: u64, ttl: u64) -> Result<String, IdentityError> {
+        let target = self.room.key.target(peer, &self.room.room, role, now, ttl)?;
         Ok(format!("ws://{}{target}", self.addr))
     }
 
@@ -282,6 +286,10 @@ impl Room {
         };
         socket.set_frame_limit(self.limits.max_frame_bytes);
         self.stats.accepted.fetch_add(1, Ordering::Relaxed);
+        // The role is the cabinet's, signed in the ticket and verified above: the relay is told
+        // before the connection speaks a frame, so a viewer that claims `Owner` in its join still
+        // reads, and its tile deltas, undo and commit are refused on the relay's authority.
+        self.relay.grant(&identity.peer, identity.role);
         let counted = CountedSocket { socket, stats: Arc::clone(&self.stats) };
         RelayService::with_codec(self.relay.clone(), identity.peer, (self.codec)()).serve(Box::new(counted));
     }
