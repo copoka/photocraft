@@ -36,6 +36,9 @@ photocraft-collab-adapter = { path = "../../crates/collab-adapter", optional = t
 egui = { workspace = true }
 log = { workspace = true }
 serde_json = { workspace = true }
+# The collaboration lane's presence/poll clock: `std::time::Instant` panics on wasm32; `web-time`
+# reads the browser's performance clock there and is `std` everywhere else.
+web-time = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # `wgpu` pulls egui-wgpu's defaults: WebGPU plus the WebGL2 fallback.

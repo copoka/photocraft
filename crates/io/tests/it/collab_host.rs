@@ -15,7 +15,8 @@ use photocraft_io::collab_commit::{CommitFormat, relay_with_commit};
 
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
-const CAPTION: &str = "Shared canvas";
+/// A Cyrillic caption: the commit path must keep non-ASCII text through both `.pcraft` and PSD.
+const CAPTION: &str = "Привет, мир";
 
 fn base() -> Document {
     let mut doc = Document::new("cabinet-commit", Size::new(800, 600), ColorMode::Rgb, SampleType::U8);

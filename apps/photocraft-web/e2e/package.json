@@ -1,0 +1,13 @@
+{
+  "name": "photocraft-browser-acceptance",
+  "private": true,
+  "type": "module",
+  "description": "Browser acceptance for PhotoCraft live collaboration: Chromium, Firefox and WebKit frame the real page, open a room document, type a Cyrillic text layer, and read each replica through the relay.",
+  "scripts": {
+    "test": "playwright test",
+    "test:chromium": "playwright test --project=chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0"
+  }
+}

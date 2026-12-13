@@ -2,6 +2,34 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.49 — 2026-12-13 — приёмка TASK §8: браузерный стенд 3×3, четыре дефекта закрыты
+
+- `apps/photocraft-web/e2e`: Playwright + `harness.html` (кадр как кабинет,
+  `craft::web_host` open/save) + нативный `collab_e2e_room` (`RelayHost` с
+  production-`FormatCodec`, `dump`/`decode` по stdin). Тесты: сходимость
+  кириллицы и reconnect, viewer, мобильный viewport.
+- Результат: **Chromium 3/3, Firefox 3/3, WebKit 3/3**. Firefox — windowed под
+  `xvfb-run` (headless не даёт WebGL2), WebKit — с user-prefix библиотеками
+  (`install-deps` без sudo); ограничения хоста, не кода.
+- Приёмка нашла и закрыла четыре настоящих дефекта:
+  1. `StructuralDelta::Text`: правка `LayerContent::Text` не меняла вид слоя,
+     `structure::diff` молчал — текст (кириллица) не покидал реплику автора.
+  2. `BrowserSession` декодировал `Deliveries` через `NoCodec` — structural-
+     доставка отказывалась; теперь `into_delivery_with(&mut *self.codec)`.
+  3. web-lane `submit` возвращался при **непустой** очереди — ни одна правка не
+     уходила; условие исправлено.
+  4. `std::time::Instant` паникует на wasm32 — `web_time`; `show()` не затирает
+     открытый Type-редактор.
+- Тесты: `a_text_edit_is_a_structural_delta`, `a_text_delta_refuses_a_competing_edit`,
+  `a_cyrillic_text_step_travels_through_real_pcraft_bytes`,
+  `a_cyrillic_text_edit_converges_between_clients_over_the_wire`,
+  `a_browser_replica_decodes_a_structural_delivery_with_its_codec`;
+  `collab_host` — подпись `Привет, мир` через `.pcraft`/PSD.
+- Гейт `agents`: адаптер 16 unit + 108 it, io collab 13/13, clippy adapter/
+  server/io `--all-targets -- -D warnings`, web wasm clippy, layers 31/31,
+  `fmt --check` — чисто. `acceptance.md`: критерий 8 → ✅ (8/8).
+- Дальше — общий контракт `craft-crdt`/`craft-libs#160` в пин (Next session §1).
+
 ## 5.48 — 2026-12-13 — инкремент 22: роль подписана в тикете, дверь выдаёт её релею
 
 - `crates/io/src/collab_cabinet.rs`: тикет `peer.role.expiry.mac` (домен
@@ -1321,18 +1349,15 @@
 
 ## Next session
 
-Truth `collab/integration` несёт инкременты 21–22 (presence-v2 `4c825e4ab0`,
-запись 5.48) и `docs/collab/acceptance.md` с шестью ✅ из восьми. `.github`
-побайтно `fork/main`; пин и PR #16984/#16985/#21782 не менялись. Гейт
-role-ticket — 5.48 (адаптер 105 it + 16 unit, сервер 8/8, io 11/11, web 45/45,
-clippy/layers/wasm/fmt).
+Truth `collab/integration` несёт инкременты 21–22 и запись 5.49: приёмка
+`docs/collab/acceptance.md` закрыта **8/8**, браузерный стенд `e2e` даёт 3×3
+(Chromium/Firefox/WebKit). `.github` побайтно `fork/main`; пин и PR
+#16984/#16985/#21782 не менялись.
 
-1. `photocraft-browser-acceptance` — Playwright Chromium/Firefox/WebKit,
-   кириллица через composition, мобильный viewport; кириллический текстовый
-   слой в `collab_host`. Закрывает последний ◐ приёмки (критерий 8).
-2. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
+1. Контракты `craft-crdt` #345 / `craft-libs` #160 в пине → заменить локальный
    codec/seam общим; production-кодек `photocraft_io::collab_codec` (5.34) и
    кодек коммита (5.41) остаются источником для серверной реализации.
-3. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
+2. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка. На 2026-12-13
    `origin/main` `f58d30c047` — предок truth, дрейфа нет.
+3. (Опционально) `photocraft-commit-history` — несколько версий коммита.

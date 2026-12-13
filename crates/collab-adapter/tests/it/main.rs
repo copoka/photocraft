@@ -14,7 +14,7 @@ use photocraft_collab_adapter::{
     TileImage, UndoLog, UndoRefusal, apply, diff, image_fingerprint, is_server_id,
 };
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject, SmartSource};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject, SmartSource, TextLayer};
 use photocraft_geom::{Affine, Rect, Size, TILE_SIZE, TileCoord};
 
 fn document() -> Document {
@@ -692,6 +692,59 @@ fn a_smart_object_is_replaced_structurally() {
     smart.source = SmartSource::Linked { path: "elsewhere.psd".into() };
     let snapshot = other.clone();
     assert_eq!(apply(&mut other, &set), Err(ApplyError::PropertyConflict { layer: id, property: PropertyKind::Smart }));
+    assert_eq!(other, snapshot);
+}
+
+/// A text edit keeps the layer's kind: typing changes `LayerContent::Text` in place, so it must
+/// travel as a `Text` structural delta or the change never leaves the author's replica. This is
+/// the path a Cyrillic caption takes; the assertion names it so a regression reads plainly.
+#[test]
+fn a_text_edit_is_a_structural_delta() {
+    let mut doc = document();
+    let id = layer(&doc, 0);
+    doc.layer_mut(id).unwrap().content = LayerContent::Text(TextLayer { text: "abc".into(), font_family: "Inter".into(), ..Default::default() });
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let LayerContent::Text(text) = &mut after.layer_mut(id).unwrap().content else { unreachable!() };
+    text.text = "Привет, мир".into();
+
+    let set = diff(&before, &after).unwrap();
+    assert!(set.tiles.is_empty());
+    assert_eq!(set.structure.len(), 1, "a text edit is structure, not a silent drop: {:?}", set.structure);
+    assert!(matches!(&set.structure[0], StructuralDelta::Text { layer, .. } if *layer == id));
+
+    let mut replica = before.clone();
+    apply(&mut replica, &set).unwrap();
+    let LayerContent::Text(text) = &replica.layer(id).unwrap().content else { unreachable!() };
+    assert_eq!(text.text, "Привет, мир");
+    apply(&mut replica, &set).unwrap();
+
+    let mut log = UndoLog::default();
+    let actor = Actor(1);
+    log.record(actor, 1, &before, &set, &after).unwrap();
+    log.undo(actor, &mut replica).unwrap();
+    let LayerContent::Text(text) = &replica.layer(id).unwrap().content else { unreachable!() };
+    assert_eq!(text.text, "abc", "undo restores the earlier caption");
+}
+
+/// A text delta written over a layer whose text another actor already changed is refused with the
+/// text field, and the receiver keeps its document.
+#[test]
+fn a_text_delta_refuses_a_competing_edit() {
+    let mut doc = document();
+    let id = layer(&doc, 0);
+    doc.layer_mut(id).unwrap().content = LayerContent::Text(TextLayer { text: "one".into(), ..Default::default() });
+    let before = doc.clone();
+    let mut after = doc.clone();
+    let LayerContent::Text(text) = &mut after.layer_mut(id).unwrap().content else { unreachable!() };
+    text.text = "two".into();
+    let set = diff(&before, &after).unwrap();
+
+    let mut other = after.clone();
+    let LayerContent::Text(text) = &mut other.layer_mut(id).unwrap().content else { unreachable!() };
+    text.text = "three".into();
+    let snapshot = other.clone();
+    assert_eq!(apply(&mut other, &set), Err(ApplyError::PropertyConflict { layer: id, property: PropertyKind::Text }));
     assert_eq!(other, snapshot);
 }
 

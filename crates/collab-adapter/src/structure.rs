@@ -18,7 +18,7 @@
 
 use std::collections::BTreeSet;
 
-use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject};
+use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject, TextLayer};
 use photocraft_raster::Surface;
 
 use crate::delta::{ApplyError, DiffError};
@@ -42,6 +42,12 @@ pub enum StructuralDelta {
     Mask { layer: LayerId, before: Option<LayerMask>, after: Option<LayerMask> },
     /// A smart object's source, transform, filters or rendered cache changed.
     Smart { layer: LayerId, before: Box<SmartObject>, after: Box<SmartObject> },
+    /// A text layer's content changed (typing, styling, a transform on the glyphs, the PSD `TySh`
+    /// block). It travels whole like a [`Self::Smart`] object: the cache is derived from these
+    /// fields and the receiver shows it without re-rasterising. A text edit changes neither the
+    /// layer's kind nor its pixels, so without this delta the change never left the author's
+    /// replica — the same accident that would have dropped a Cyrillic caption on the wire.
+    Text { layer: LayerId, before: Box<TextLayer>, after: Box<TextLayer> },
     /// The layer's content kind changed (for example Raster → Smart Object), so the old surface
     /// and the new one are not the same part.
     Content { layer: LayerId, before: Box<LayerContent>, after: Box<LayerContent> },
@@ -52,9 +58,12 @@ impl StructuralDelta {
     pub fn layer(&self) -> LayerId {
         match self {
             Self::Create { layer, .. } => layer.id,
-            Self::Delete { layer, .. } | Self::Move { layer, .. } | Self::Mask { layer, .. } | Self::Smart { layer, .. } | Self::Content { layer, .. } => {
-                *layer
-            }
+            Self::Delete { layer, .. }
+            | Self::Move { layer, .. }
+            | Self::Mask { layer, .. }
+            | Self::Smart { layer, .. }
+            | Self::Text { layer, .. }
+            | Self::Content { layer, .. } => *layer,
         }
     }
 
@@ -66,6 +75,7 @@ impl StructuralDelta {
             Self::Delete { layer, .. } => ApplyError::NoLayer(*layer),
             Self::Mask { layer, .. } => ApplyError::PropertyConflict { layer: *layer, property: PropertyKind::Mask },
             Self::Smart { layer, .. } => ApplyError::PropertyConflict { layer: *layer, property: PropertyKind::Smart },
+            Self::Text { layer, .. } => ApplyError::PropertyConflict { layer: *layer, property: PropertyKind::Text },
             Self::Content { layer, .. } => ApplyError::PropertyConflict { layer: *layer, property: PropertyKind::Content },
         }
     }
@@ -101,6 +111,25 @@ fn mask_metadata_changed(before: Option<&LayerMask>, after: Option<&LayerMask>) 
 
 fn same_f32(a: f32, b: f32) -> bool {
     a == b || (a.is_nan() && b.is_nan())
+}
+
+/// Whether two text layers say the same thing. The rasterised `cache` is derived from these
+/// fields and is deliberately ignored: two replicas that typed the same text but rasterised it in
+/// separate passes hold different cache tiles, and that is not a change to synchronise. The delta
+/// still carries the author's cache so the receiver can show it before its own render runs.
+fn same_text_fields(a: &TextLayer, b: &TextLayer) -> bool {
+    a.text == b.text
+        && a.font_family == b.font_family
+        && same_f32(a.size_pt, b.size_pt)
+        && a.color == b.color
+        && a.transform == b.transform
+        && a.psd_raw == b.psd_raw
+        && a.runs == b.runs
+        && a.paragraphs == b.paragraphs
+        && a.shape == b.shape
+        && a.orientation == b.orientation
+        && a.antialias == b.antialias
+        && a.warp == b.warp
 }
 
 fn has_added_ancestor(doc: &Document, id: LayerId, added: &BTreeSet<LayerId>) -> bool {
@@ -192,6 +221,12 @@ pub(crate) fn diff(before: &Document, after: &Document) -> Result<Vec<Structural
             (LayerContent::Smart(a), LayerContent::Smart(b)) if a != b => {
                 out.push(StructuralDelta::Smart { layer: old.id, before: Box::new(a.clone()), after: Box::new(b.clone()) });
             }
+            // A text edit keeps the layer's kind: typing changes `LayerContent::Text` in place,
+            // so the discriminant test below would never see it. Compare the text fields and send
+            // the layer whole; the cache travels with it.
+            (LayerContent::Text(a), LayerContent::Text(b)) if !same_text_fields(a, b) => {
+                out.push(StructuralDelta::Text { layer: old.id, before: Box::new(a.clone()), after: Box::new(b.clone()) });
+            }
             (a, b) if std::mem::discriminant(a) != std::mem::discriminant(b) => {
                 out.push(StructuralDelta::Content { layer: old.id, before: Box::new(a.clone()), after: Box::new(b.clone()) });
             }
@@ -250,6 +285,7 @@ pub(crate) fn apply(doc: &mut Document, delta: &StructuralDelta) -> Result<(), A
         }
         StructuralDelta::Mask { layer, before, after } => apply_mask(doc, *layer, before, after),
         StructuralDelta::Smart { layer, before, after } => apply_smart(doc, *layer, before, after),
+        StructuralDelta::Text { layer, before, after } => apply_text(doc, *layer, before, after),
         StructuralDelta::Content { layer, before, after } => apply_content(doc, *layer, before, after),
     }
 }
@@ -464,6 +500,21 @@ fn apply_smart(doc: &mut Document, layer: LayerId, before: &SmartObject, after: 
     Ok(())
 }
 
+fn apply_text(doc: &mut Document, layer: LayerId, before: &TextLayer, after: &TextLayer) -> Result<(), ApplyError> {
+    let current = doc.layer(layer).ok_or(ApplyError::NoLayer(layer))?;
+    let LayerContent::Text(current) = &current.content else {
+        return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
+    };
+    if same_text_fields(current, after) {
+        return Ok(());
+    }
+    if !same_text_fields(current, before) {
+        return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
+    }
+    doc.layer_mut(layer).ok_or(ApplyError::NoLayer(layer))?.content = LayerContent::Text(after.clone());
+    Ok(())
+}
+
 fn apply_content(doc: &mut Document, layer: LayerId, before: &LayerContent, after: &LayerContent) -> Result<(), ApplyError> {
     let current = &doc.layer(layer).ok_or(ApplyError::NoLayer(layer))?.content;
     force_content(current, layer)?;
@@ -556,6 +607,16 @@ impl StructuralStep {
                     None => false,
                 }
             }
+            (StructuralDelta::Text { layer, before, after }, side) => {
+                let expected = if side == PropertySide::Before { before } else { after };
+                match doc.layer(*layer) {
+                    Some(current) => match &current.content {
+                        LayerContent::Text(current) => same_text_fields(current, expected),
+                        _ => false,
+                    },
+                    None => false,
+                }
+            }
             (StructuralDelta::Content { layer, before, after }, side) => {
                 let expected = if side == PropertySide::Before { before } else { after };
                 match doc.layer(*layer) {
@@ -583,6 +644,7 @@ impl StructuralStep {
             }
             StructuralDelta::Mask { layer, before, after } => StructuralDelta::Mask { layer: *layer, before: after.clone(), after: before.clone() },
             StructuralDelta::Smart { layer, before, after } => StructuralDelta::Smart { layer: *layer, before: after.clone(), after: before.clone() },
+            StructuralDelta::Text { layer, before, after } => StructuralDelta::Text { layer: *layer, before: after.clone(), after: before.clone() },
             StructuralDelta::Content { layer, before, after } => StructuralDelta::Content { layer: *layer, before: after.clone(), after: before.clone() },
         })
     }

@@ -137,6 +137,11 @@ impl DocumentCodec for FormatCodec {
                 doc.layers.push(layer_with_content(*layer, "smart-after", &LayerContent::Smart((**after).clone())));
                 json!({ "kind": "smart", "layer": layer.0, "before": 0, "after": 1 })
             }
+            StructuralDelta::Text { layer, before, after } => {
+                doc.layers.push(layer_with_content(*layer, "text-before", &LayerContent::Text((**before).clone())));
+                doc.layers.push(layer_with_content(*layer, "text-after", &LayerContent::Text((**after).clone())));
+                json!({ "kind": "text", "layer": layer.0, "before": 0, "after": 1 })
+            }
             StructuralDelta::Content { layer, before, after } => {
                 doc.layers.push(layer_with_content(*layer, "content-before", before));
                 doc.layers.push(layer_with_content(*layer, "content-after", after));
@@ -183,6 +188,15 @@ impl DocumentCodec for FormatCodec {
                     return Err("the smart step layers are not smart objects".to_owned());
                 };
                 Ok(StructuralDelta::Smart { layer, before: Box::new(before.clone()), after: Box::new(after.clone()) })
+            }
+            "text" => {
+                let (Some(before), Some(after)) = (before, after) else {
+                    return Err("the text step needs both layers".to_owned());
+                };
+                let (LayerContent::Text(before), LayerContent::Text(after)) = (&before.content, &after.content) else {
+                    return Err("the text step layers are not text layers".to_owned());
+                };
+                Ok(StructuralDelta::Text { layer, before: Box::new(before.clone()), after: Box::new(after.clone()) })
             }
             "content" => {
                 let (Some(before), Some(after)) = (before, after) else {

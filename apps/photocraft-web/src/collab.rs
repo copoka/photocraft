@@ -268,7 +268,9 @@ mod lane {
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::{Duration, Instant};
+    // `web_time` is `std::time` on native and the browser's performance clock on wasm32: the
+    // standard `Instant::now` panics ("time not implemented on this platform") in the browser.
+    use web_time::{Duration, Instant};
 
     use photocraft_doc::{DocId, Document};
     use photocraft_engine::Session;
@@ -625,7 +627,7 @@ mod lane {
 
         /// One frame loop pass: socket callbacks to the replica, its frames to the socket, then the
         /// replica's answer to the engine.
-        pub fn pump(&mut self, ctx: &egui::Context, engine: &mut Session) {
+        pub fn pump(&mut self, ctx: &egui::Context, engine: &mut Session, editor_active: bool) {
             self.drain_events(ctx);
             self.join_when_ready(engine);
             self.send_frames(ctx);
@@ -636,7 +638,7 @@ mod lane {
             }
             self.submit(engine);
             self.poll_remote();
-            self.show(engine);
+            self.show(engine, editor_active);
             self.handle_commits();
             self.report_host();
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -834,7 +836,9 @@ mod lane {
         }
 
         fn submit(&mut self, engine: &mut Session) {
-            if !self.joined || !self.queue.is_empty() || self.inflight.is_some() {
+            // An edit waits in `queue` until this sends it; returning on a non-empty queue (the
+            // old condition) starved the socket: the canvas changed but nothing ever crossed it.
+            if !self.joined || self.inflight.is_some() {
                 return;
             }
             let Some(session) = &mut self.session else { return };
@@ -879,8 +883,14 @@ mod lane {
         }
 
         /// Show the replica's document once every local edit it contains has been answered.
-        fn show(&mut self, engine: &mut Session) {
-            if !self.dirty || !self.queue.is_empty() || self.inflight.is_some() {
+        ///
+        /// While a Type session is open the engine's document is the editor's document: replacing
+        /// it with the replica's would end the edit and drop the text the person is still typing
+        /// (the committed text is already in the replica, and a commit reads the replica, so the
+        /// authoritative copy is correct; only the canvas waits). Once the editor closes, the next
+        /// frame shows the replica and the two converge.
+        fn show(&mut self, engine: &mut Session, editor_active: bool) {
+            if !self.dirty || !self.queue.is_empty() || self.inflight.is_some() || editor_active {
                 return;
             }
             let Some(session) = &self.session else { return };

@@ -390,7 +390,11 @@ impl BrowserSession {
                 }
                 let mut seam = Vec::with_capacity(deliveries.len());
                 for delivery in deliveries {
-                    seam.push(delivery.into_delivery().map_err(wire_refusal)?);
+                    // Decode with this session's codec, as the join's replay does: a structural
+                    // delivery (a text edit, a created layer) is `.pcraft` bytes the default
+                    // `NoCodec` refuses, so without this a browser replica could keep tile
+                    // edits but never a text layer.
+                    seam.push(delivery.into_delivery_with(&mut *self.codec).map_err(wire_refusal)?);
                 }
                 let applied = seam.len();
                 if let Err(refusal) = self.core.apply(&mut self.doc, &seam, true) {

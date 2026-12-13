@@ -20,7 +20,7 @@
 | 5 | Reconnect после обрыва WS: правки не теряются | ✅ | `live.rs:95,427`, `host.rs:136`, `browser.rs:164,194` |
 | 6 | Commit — новая версия в кабинете, исходная доступна; PSD round-trip не хуже одиночного | ✅ | `collab_cabinet.rs:67,96,121,156`, `collab_host.rs:86,102`, `collab_commit.rs:30,85`, `big_psd.rs:106` |
 | 7 | Документ 100+ МП не роняет вкладку и сервер; лимиты | ✅ | `big_doc.rs:176` (400 МП), `big_psd.rs:106` (100 МП), `frame.rs`, server `main.rs:166,189,202` |
-| 8 | Кириллица и IME; Safari/Firefox; мобильный layout | ◐ | IME-логика `ui-egui/.../ime_tests.rs:49,76,97,111`; кириллицы, браузерного e2e и мобильной раскладки нет |
+| 8 | Кириллица и IME; Safari/Firefox; мобильный layout | ✅ | `apps/photocraft-web/e2e` Playwright 3×3 (`Chromium/Firefox/WebKit`); `structure.rs` `StructuralDelta::Text`; `browser_session.rs` codec on deliveries; `collab_host.rs` `Привет, мир` |
 
 ## 1. Два браузера, один файл, один тайл
 
@@ -144,24 +144,38 @@
   лимита до аллокации — `main.rs:189`, head-timeout — `main.rs:202`;
   health/metrics без тикета — `main.rs:127`.
 
-## 8. Кириллица/IME, Safari/Firefox, мобильный layout — частично
+## 8. Кириллица/IME, Safari/Firefox, мобильный layout — закрыт браузерной приёмкой
 
-- IME-логика текстового инструмента покрыта тестами `egui::ImeEvent`:
-  `crates/ui-egui/src/tools/type_tool/ime_tests.rs:49` (поздний commit после
-  внешней правки), `76` (смена слоя), `97` (удаление вокруг — один undo),
-  `111` (новый документ); преedit с не-ASCII символом — `ime_tests.rs:68`
-  (`"に"`), то есть IME-путь проверен на нелатинице.
-- Дыры: (а) кириллица в текстовом слое комнаты не проверяется ни одним
-  тестом — `collab_host.rs` использует латинский `Shared canvas`; (б) нет
-  браузерного e2e: в дереве нет Playwright/`*.spec.ts`, Safari и Firefox
-  проверяются только по коду (`diagnostics.rs` узнаёт формулировку Safari для
-  trap'а, но это не приёмка); (в) `apps/photocraft-web/index.html:5` содержит
-  только `viewport`, адаптивной раскладки панелей и touch-сценария нет.
-- Следующий инкремент `photocraft-browser-acceptance`: Playwright-стенд
-  (Chromium/Firefox/WebKit) поднимает комнату, вводит кириллицу через
-  composition-события, проверяет presence/undo/commit и мобильный viewport;
-  кириллический текстовый слой — отдельный headless-кейс `collab_host`
-  (текст «Привет, мир» переживает `.pcraft`/PSD и commit).
+- Стенд `apps/photocraft-web/e2e` (Playwright, `@playwright/test`) поднимает
+  `collab_e2e_room` — реальный `RelayHost` с production-`FormatCodec` — и
+  `harness.html`, который кадрирует настоящую wasm-страницу как кабинет
+  (`?host=parent&…`), открывает `room.pcraft` через `craft::web_host` и читает
+  `photocraft:session-state`/`presence`. Каждый реплика проверяется коммитом
+  собственного документа (`commit_here`, кодек `FormatCodec`) и разбором байтов
+  нативным релеем.
+- Три теста × три движка — **Chromium 3/3, Firefox 3/3, WebKit 3/3**:
+  кириллическая подпись `Привет-…` набирается через Type-инструмент
+  (composition-события вокруг символов, которые winit-web доставляет из
+  `keydown`), доходит до релея и второго клиента, читается заново после
+  reconnect; viewer получает роль `viewer` и отказ commit; viewport 390×844 с
+  touch оставляет канвас во весь экран и комнату живой.
+- Кириллический текстовый слой: `collab_host.rs` использует `Привет, мир`
+  и проверяет его через `.pcraft` и PSD commit. Headless-кейсы:
+  `a_text_edit_is_a_structural_delta`, `a_text_delta_refuses_a_competing_edit`,
+  `a_cyrillic_text_step_travels_through_real_pcraft_bytes`,
+  `a_cyrillic_text_edit_converges_between_clients_over_the_wire`,
+  `a_browser_replica_decodes_a_structural_delivery_with_its_codec`.
+- Приёмка нашла и закрыла четыре настоящих дефекта: (1) правка
+  `LayerContent::Text` не меняла вид layer'а, поэтому `structure::diff` не
+  выпускал дельту — добавлен `StructuralDelta::Text`; (2) `BrowserSession`
+  декодировал deliveries через `NoCodec` — structural-доставка отказывалась;
+  (3) web-lane `submit` возвращался при непустой очереди и не отправлял ни одну
+  правку; (4) `std::time::Instant` паникует на wasm32 — заменён на `web_time`;
+  `show()` откладывается, пока открыт Type-редактор, чтобы не затирать буфер.
+- Окружение `agents`: headless Firefox не даёт WebGL2 (`AllowWebgl2:false`) —
+  прогнан windowed под `xvfb-run` с software GL; WebKit требует системные
+  библиотеки, sudo на хосте нет — они положены в user-prefix (README стенда).
+  Это ограничения хоста, не приложения.
 
 ## Гейты
 
@@ -200,8 +214,9 @@
 
 ## Следующие инкременты из трассировки
 
-1. `photocraft-browser-acceptance` — Playwright по Chromium/Firefox/WebKit,
-   кириллица через composition, мобильный viewport; кириллический текстовый
-   слой в `collab_host`.
-2. (Опционально) `photocraft-commit-history` — хранить несколько версий
+1. `photocraft-browser-acceptance` — **закрыт** (2026-12-13): стенд
+   `apps/photocraft-web/e2e`, 3×3 зелёные, четыре дефекта исправлены (см. §8).
+2. Общий контракт `craft-crdt`/`craft-libs#160` в пин — заменить локальный
+   `DocumentCodec`/`seam` общим; production-кодек — источник.
+3. (Опционально) `photocraft-commit-history` — хранить несколько версий
    коммита, если кабинету нужна история, а не последняя версия.

@@ -43,6 +43,8 @@ pub enum PropertyKind {
     Mask,
     /// A smart object's contents were replaced (a structural delta, named here for the refusal).
     Smart,
+    /// A text layer's content changed (a structural delta, named here for the refusal).
+    Text,
     /// A layer's content kind changed (a structural delta, named here for the refusal).
     Content,
 }
@@ -58,6 +60,7 @@ impl PropertyKind {
             Self::Order => "order",
             Self::Mask => "mask",
             Self::Smart => "smart object",
+            Self::Text => "text",
             Self::Content => "content",
         }
     }

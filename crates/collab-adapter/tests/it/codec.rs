@@ -277,6 +277,35 @@ fn an_owner_commit_encodes_the_join_document_with_the_codec() {
     assert!(alice.is_idle(), "the commit sends no request");
 }
 
+/// A structural delivery is decoded with the browser session's codec. Without it the frame loop
+/// refused every created layer or text edit at the delivery, so a browser replica could keep tile
+/// deltas but never a text layer — the bug the browser acceptance found.
+#[test]
+fn a_browser_replica_decodes_a_structural_delivery_with_its_codec() {
+    let doc = document();
+    let relay = MockRelay::new(doc.clone());
+    let codec = MemoryCodec::new();
+    let (mut alice, mut service_a) = browser_peer(&relay, "alice", Role::Owner, Some(codec.clone()));
+    pump(&mut alice, &mut service_a).expect("alice joins");
+    let (mut bob, mut service_b) = browser_peer(&relay, "bob", Role::Editor, Some(codec));
+    pump(&mut bob, &mut service_b).expect("bob joins");
+
+    let mut after = alice.doc.clone();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let mut fresh = Layer::raster("Fresh", doc.pixel_format());
+    fresh.id = issuer.allocate().expect("the slice has room");
+    after.insert_above(None, fresh);
+    let change = diff(&alice.doc, &after).expect("the create reads");
+    assert_eq!(change.structure.len(), 1, "a create is structural");
+    alice.submit("layer.new", change).expect("alice's create queues");
+    pump(&mut alice, &mut service_a).expect("alice's create lands");
+
+    bob.sync().expect("bob asks for the tail");
+    let events = pump(&mut bob, &mut service_b).expect("bob decodes the structural delivery with his codec");
+    assert!(events.iter().any(|event| matches!(event, BrowserEvent::Synced { .. })));
+    assert!(diff(&bob.doc, &relay.document().expect("the relay holds a document")).expect("both documents read").is_empty(), "bob applied the created layer");
+}
+
 /// Without a codec the commit is refused with `Unsupported`; the replica stays joined and the
 /// file stays open (the join boundary's `needs_reload` is not set).
 #[test]

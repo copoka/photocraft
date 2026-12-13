@@ -633,9 +633,12 @@ impl eframe::App for WebShell {
             // Presence reads the canvas the logic pass just drew: the selection's bounds, the
             // visible document rectangle and the pointer. The lane coalesces them at 10 Hz.
             let (selection, viewport, cursor) = presence_of(&self.app, ctx);
+            // A Type editor owns the document while it is open; the lane must not push the
+            // replica over it mid-edit.
+            let editor_active = self.app.ui.text_edit.is_some();
             if let Some(lane) = &mut self.collab {
                 lane.observe_view(selection, viewport, cursor);
-                lane.pump(ctx, &mut self.app.session);
+                lane.pump(ctx, &mut self.app.session, editor_active);
             }
         }
         self.save_presets(ctx);
