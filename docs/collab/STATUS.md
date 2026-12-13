@@ -22,8 +22,11 @@
 - Гейт `agents`: `cargo test -p photocraft-io --test it collab_cabinet` 7/7;
   `cargo clippy -p photocraft-io --all-targets -- -D warnings` — чисто;
   `rustfmt --check` по двум файлам — чисто.
-- Дальше: дрейф `origin/main` `e7b75337f8` (не предок truth) — merge в truth
-  и гейт; затем общий контракт `craft-crdt`/`craft-libs#160` (Next session §1).
+- Дрейф `origin/main` `e7b75337f8` влит в truth (`7f0dd6f181`): конфликтов нет,
+  `.github` побайтно `fork/main`. Гейт объединённого дерева: io collab 16/16,
+  адаптер 16 unit + 108 it, сервер 8 it, `photocraft-web` wasm32 + `collab`
+  check — чисто.
+- Дальше — общий контракт `craft-crdt`/`craft-libs#160` (Next session §1).
 
 ## 5.49 — 2026-12-13 — приёмка TASK §8: браузерный стенд 3×3, четыре дефекта закрыты
 
@@ -1383,6 +1386,5 @@ Truth `collab/integration` несёт инкременты 21–23 и запис
    кодек коммита (5.41) остаются источником для серверной реализации.
 2. Дрейф `origin/main` — рутинный пункт: merge в truth, `.github` не менять
    (пин `fork/main`), гейт на `agents`, push ключом форка. На 2026-12-13
-   `origin/main` `e7b75337f8` — **не** предок truth: merge выполняется
-   отдельным проходом.
+   `origin/main` `e7b75337f8` влит (`7f0dd6f181`), гейт зелёный.
 3. `photocraft-commit-history` — **закрыт** инкрементом 23 (5.50).
