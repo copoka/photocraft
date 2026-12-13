@@ -21,10 +21,10 @@
 - Conformance: `crates/collab-adapter/tests/it/texts.rs` — join-after-restart,
   double-apply, `ops()`/`from_ops()` roundtrip; io-тест кириллицы декодирует
   шаг и рендерит его общим движком.
-- Гейты `agents`: адаптер 20 unit + 111 it, io `collab_codec` 5/5, clippy и
-  `fmt --check` — чисто; `cargo xtask ci` — 9/10 шагов ok, 24 549/24 550;
-  единственный red — известный `automation::it mcp_wait` (память хоста, 5.43;
-  файл побайтно `origin/main`), коду инкремента не принадлежит.
+- Гейты `agents`: адаптер 20 unit + 111 it, io `collab_codec` 5/5, clippy,
+  `fmt` и wasm32 `photocraft-web --features collab` — чисто; `cargo xtask ci` —
+  9/10 шагов ok, 24 549/24 550; единственный red — известный `automation::it
+  mcp_wait` (память хоста, 5.43; файл побайтно `origin/main`), не от инкремента.
 - Дрейф: `origin/main` `adfaf707e4` влит (`b06e9637`), конфликт `Cargo.toml`
   снят в пользу пина storytold `b0b8826f` + форк-пары `83724dbd`; `.github`
   побайтно `fork/main`.
