@@ -19,8 +19,8 @@
 - Итог: гейт занимает ~7.3 из 20 ядер вместо ~14, load1 вдвое ниже; пик всё
   ещё выше 2× ядер, потому что его дают внутренние rayon-пулы тестов, а не
   число процессов. Следующий рычаг, если хост останется тесным, —
-  `RAYON_NUM_THREADS` отдельным замером.
-- Команда гейта — `docs/collab/adapters.md` §Гейты и инструкции envoy/AGENTS.
+  `RAYON_NUM_THREADS` отдельным замером. Команда гейта — `adapters.md`
+  §Гейты и инструкции envoy/AGENTS.
 - Дрейф: `origin/main` `85bd4c8947` (+8, Image Processor Run Action) влит
   merge `14aceb3c5e` (behind 0 на момент merge); `.github` побайтно
   `fork/main`, пины `craft-*`/`Cargo.lock` не тронуты. За проход upstream
