@@ -299,7 +299,7 @@ pub fn diff(before: &Document, after: &Document) -> Result<ChangeSet, DiffError>
     // changes the sibling list, and the order delta that accompanies it has to name the list the
     // structure actually produced, not the one from before the structural steps.
     let mut staged = before.clone();
-    crate::structure::apply_set(&mut staged, &set.structure).map_err(|error| DiffError(format!("the structural plan does not apply: {error}")))?;
+    crate::structure::apply_set(&mut staged, &set.structure, None).map_err(|error| DiffError(format!("the structural plan does not apply: {error}")))?;
     // A mask that appeared or disappeared is carried by its structural delta; its old surface must
     // not also be reset. A layer whose content kind changed is carried whole.
     let mut mask_structural = std::collections::BTreeSet::new();
@@ -416,12 +416,22 @@ fn tile_patch(a: &Surface, b: &Surface, coord: TileCoord) -> Result<Option<TileP
 /// after an earlier tile was already written. COW tiles make the copy cheap.
 pub fn apply(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
     let mut staged = doc.clone();
-    apply_in_place(&mut staged, set)?;
+    apply_in_place(&mut staged, set, None)?;
     *doc = staged;
     Ok(())
 }
 
-fn apply_in_place(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError> {
+/// Apply a delta with a persistent text store: a text layer's string is the store's reading, so a
+/// concurrent third string merges instead of being refused. A session and a room use this path;
+/// [`apply`] stays the stateless one for a delta a caller validates on its own.
+pub fn apply_with_texts(doc: &mut Document, set: &ChangeSet, texts: &crate::text::TextStore) -> Result<(), ApplyError> {
+    let mut staged = doc.clone();
+    apply_in_place(&mut staged, set, Some(texts))?;
+    *doc = staged;
+    Ok(())
+}
+
+fn apply_in_place(doc: &mut Document, set: &ChangeSet, texts: Option<&crate::text::TextStore>) -> Result<(), ApplyError> {
     // A surface reset replaces a whole surface; a tile delta cannot express it. Refuse before any
     // part of the set lands, rather than returning success while the replica keeps the old default.
     if let Some(&addr) = set.resets.first() {
@@ -431,7 +441,7 @@ fn apply_in_place(doc: &mut Document, set: &ChangeSet) -> Result<(), ApplyError>
     // removes it before anything else could write into a part that is gone. The batch is applied in
     // dependency order, so a create above a layer that is still moving in waits for that move, and
     // a group deletion waits for the children that move out of it.
-    crate::structure::apply_set(doc, &set.structure)?;
+    crate::structure::apply_set(doc, &set.structure, texts)?;
     // Layer fields next: they are small, and a conflict in one refuses the set before any tile is
     // touched (the staged copy would discard the tiles anyway, but the first write is the one that
     // can be expensive).

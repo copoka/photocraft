@@ -22,10 +22,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use photocraft_doc::Document;
 
 use crate::commit::{CommitReceipt, CommitSink};
-use crate::delta::{ApplyError, apply};
+use crate::delta::{ApplyError, apply_with_texts};
 use crate::presence::{PresenceBoard, PresenceEntry};
 use crate::seam::{Accepted, Delivery, Edit, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
 use crate::snapshot::{Snapshot, SnapshotSink};
+use crate::structure::StructuralDelta;
+use crate::text::TextStore;
 
 /// How many presence entries the relay keeps for incremental reads. Presence is latest-wins and
 /// ephemeral, so a peer that fell further behind than this is handed the current board instead of
@@ -264,6 +266,10 @@ struct Room {
     doc: Document,
     head: u64,
     journal: Vec<Delivery>,
+    /// The room's end of the shared text contract, seeded from the document it opened. A text
+    /// delta whose base is stale merges here instead of being refused, so a concurrent string is
+    /// the shared engine's answer and not a `PropertyConflict`.
+    texts: TextStore,
     /// The highest version a compacted journal dropped: a peer behind it cannot be served.
     first_served: u64,
     roles: BTreeMap<String, Role>,
@@ -282,10 +288,12 @@ struct Room {
 
 impl Room {
     fn new(doc: Document) -> Room {
+        let texts = TextStore::for_document(&doc);
         Room {
             doc,
             head: 0,
             journal: Vec::new(),
+            texts,
             first_served: 0,
             roles: BTreeMap::new(),
             granted: BTreeMap::new(),
@@ -370,16 +378,21 @@ impl Room {
 
     fn submit(&mut self, peer: &str, edit: Edit, base: u64) -> Result<Accepted, Refusal> {
         // A tile patch merges per pixel at the relay, so a stroke built on an older version still
-        // lands. Structure and layer fields are not commutative: applying them over a newer head
-        // could undo somebody's change or read a stale order, so they are refused and the author
-        // syncs and rebuilds the delta.
-        if base != self.head && (!edit.changes.structure.is_empty() || !edit.changes.properties.is_empty()) {
-            return Err(Refusal::new(
-                RefusalCode::Stale,
-                format!("the edit was built on version {base} and the relay is at {}; sync and rebuild the delta", self.head),
-            ));
+        // lands. Text is lock-free for the same reason: a text-only structure delta is authored
+        // over the string its author saw and merges in the shared engine, so a concurrent third
+        // string survives instead of being refused. The other structural steps and layer fields
+        // are not commutative: applying them over a newer head could undo somebody's change or
+        // read a stale order, so they are refused and the author syncs and rebuilds the delta.
+        if base != self.head {
+            let text_only = edit.changes.properties.is_empty() && edit.changes.structure.iter().all(|delta| matches!(delta, StructuralDelta::Text { .. }));
+            if !text_only {
+                return Err(Refusal::new(
+                    RefusalCode::Stale,
+                    format!("the edit was built on version {base} and the relay is at {}; sync and rebuild the delta", self.head),
+                ));
+            }
         }
-        match apply(&mut self.doc, &edit.changes) {
+        match apply_with_texts(&mut self.doc, &edit.changes, &self.texts) {
             Ok(()) => {
                 self.head = self.head.saturating_add(1);
                 let version = self.head;

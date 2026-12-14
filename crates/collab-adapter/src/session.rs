@@ -33,10 +33,11 @@
 
 use photocraft_doc::{Document, LayerId};
 
-use crate::delta::{ApplyError, ChangeSet, apply};
+use crate::delta::{ApplyError, ChangeSet, apply_with_texts};
 use crate::ids::{LayerIdIssuer, is_server_id};
 use crate::presence::{PresenceBoard, PresenceEntry};
 use crate::seam::{Delivery, Edit, Intent, Join, Peer, Presence, Refusal, RefusalCode, Role, Session};
+use crate::text::TextStore;
 use crate::undo::{Actor, ActorHistory, UndoLog, UndoRefusal};
 
 /// The replica without its transport: what a join grants, what a delivery changes.
@@ -54,6 +55,9 @@ pub(crate) struct SessionCore {
     undo: UndoLog,
     presence: PresenceBoard,
     presence_seen: u64,
+    /// The session's end of the shared text contract: seeded from the authoritative document and
+    /// fed by every text delta, so a third concurrent string merges instead of refusing.
+    texts: TextStore,
 }
 
 impl SessionCore {
@@ -68,6 +72,7 @@ impl SessionCore {
             undo: UndoLog::new(undo_steps),
             presence: PresenceBoard::new(),
             presence_seen: 0,
+            texts: TextStore::new(crate::text::STORE_DOCUMENT),
         }
     }
 
@@ -121,7 +126,7 @@ impl SessionCore {
                 ));
             }
             let before = doc.clone();
-            apply(doc, &delivery.edit.changes)
+            apply_with_texts(doc, &delivery.edit.changes, &self.texts)
                 .map_err(|error| Refusal::new(RefusalCode::Resync, format!("version {} does not apply here: {error}", delivery.version)))?;
             self.version = delivery.version;
             for delta in &delivery.edit.changes.structure {
@@ -164,6 +169,7 @@ impl SessionCore {
     /// Rebuild from the relay's document after a resync. The undo stacks stay with the actor.
     pub(crate) fn rebuild(&mut self, doc: &mut Document, join: &Join) -> Result<(), Refusal> {
         let fresh = join.document.clone().ok_or_else(|| Refusal::new(RefusalCode::Resync, "the relay resynced without a document"))?;
+        self.reset_texts(&fresh);
         *doc = fresh;
         self.adopt(join.replica, join.version);
         self.apply(doc, &join.replay, false)?;
@@ -208,6 +214,19 @@ impl SessionCore {
     pub(crate) fn presence(&self) -> Vec<PresenceEntry> {
         self.presence.handoff()
     }
+
+    /// Seed the text store from the authoritative document a join supplied. Called before the
+    /// replay, so the replayed text edits find the characters they name.
+    pub(crate) fn seed_texts(&self, doc: &Document) {
+        self.texts.seed_document(doc);
+    }
+
+    /// Re-seed the text store from a document adopted after a resync: a text whose reading differs
+    /// from the authoritative string drops its stale characters instead of carrying them beside
+    /// the new ones.
+    pub(crate) fn reset_texts(&self, doc: &Document) {
+        self.texts.reset_document(doc);
+    }
 }
 
 /// A joined replica of the document, driven by a blocking [`Session`].
@@ -229,6 +248,7 @@ impl DocSession {
         let join = transport.join(role, None)?;
         let doc = join.document.clone().ok_or_else(|| Refusal::new(RefusalCode::Resync, "the relay joined without a document"))?;
         let mut session = DocSession { doc, core: SessionCore::new(peer.to_owned(), actor, join.role, join.replica, join.version, undo_steps), transport };
+        session.core.seed_texts(&session.doc);
         // A fresh join replays history this actor did not make, so nothing here is undoable.
         session.core.apply(&mut session.doc, &join.replay, false)?;
         session.core.ensure_current(join.version)?;
@@ -261,6 +281,7 @@ impl DocSession {
             return Err(Refusal::new(RefusalCode::Resync, "the relay answered an incremental join with a document; this transport carries no document codec"));
         }
         let mut session = DocSession { doc, core: SessionCore::new(peer.to_owned(), actor, join.role, join.replica, since, undo_steps), transport };
+        session.core.seed_texts(&session.doc);
         session.core.apply(&mut session.doc, &join.replay, false)?;
         session.core.ensure_current(join.version)?;
         session.presence_updates()?;

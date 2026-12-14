@@ -115,10 +115,10 @@ impl BrowserSession {
             handed: false,
             needs_reload: false,
         };
+        session.core.seed_texts(&session.doc);
         session.client.send(Request::Join { role, since: Some(since) })?;
         Ok(session)
     }
-
     /// Install the host's document codec before the join answer is stepped.
     ///
     /// A codec carries structural steps and a join from the relay's document. Call it between
@@ -358,6 +358,7 @@ impl BrowserSession {
                         Ok(doc) => {
                             self.doc = doc;
                             self.core.adopt(replica, version);
+                            self.core.reset_texts(&self.doc);
                         }
                         Err(detail) => {
                             self.needs_reload = true;

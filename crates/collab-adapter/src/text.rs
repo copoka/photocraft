@@ -16,16 +16,37 @@
 //!
 //! Seeding is deterministic on purpose. The opened document is the base every replica starts
 //! from, so the first `N` characters receive ids `(replica 0, counter index)` on every replica.
-//! An edit's inserted characters get an author slice derived from the edit's content, so a
-//! re-delivery of the same edit produces the same ids and a second application is free.
+//! An edit's inserted characters get an author slice derived from the edit's content and anchor at
+//! the root, so a re-delivery produces the same ids and an operation whose base is unknown to the
+//! receiver still lands instead of waiting for an anchor that never arrives.
+//!
+//! ## A persistent store, not a render per delta
+//!
+//! A session and a room keep one [`TextStore`] seeded from the authoritative document and fed by
+//! the journal (`ensure_with`, `replace_with`). Applying a text delta then has two paths:
+//!
+//! * the replica's string is the delta's base (or its store already reads that base): the whole
+//!   text is replaced through the store, dropping every live character the replica holds, so a
+//!   replica that seeded its store differently still lands on the author's string;
+//! * the replica holds a third string (two actors typed concurrently): the author's operation log
+//!   is merged beside the local one, so both runs survive instead of refusing the delta.
+//!
+//! The shared engine merges the two runs in a deterministic order, which is what turns a third
+//! concurrent string from a `PropertyConflict` into a convergence.
+
+use std::collections::HashSet;
 
 use craft_crdt::CrdtTexts;
 use craft_live::{DocumentId, ElementId, ReplicaId, TextError, TextId, TextOp, TextState, Texts};
-use photocraft_doc::LayerId;
+use photocraft_doc::{Document, LayerContent, LayerId};
 
 /// The replica a seeded base belongs to. Relay-granted replicas start at 1, so an authored
 /// character never collides with a seeded one.
 pub const SEED_REPLICA: ReplicaId = ReplicaId(0);
+
+/// The binding one session's or one room's store uses. The store is per session, so a constant is
+/// enough and keeps the shared contract's document id out of the app's arguments.
+pub const STORE_DOCUMENT: &str = "photocraft:collab";
 
 /// The scratch document a [`TextEdit`] renders into when it only needs the engine's reading.
 const SCRATCH_DOCUMENT: &str = "photocraft:text-edit";
@@ -56,9 +77,9 @@ pub fn seed_ops(base: &str) -> Vec<TextOp> {
 /// One author's replacement of a base string, as the shared engine sees it.
 ///
 /// The operation log tombstones exactly the seeded characters of [`Self::base`] and inserts the
-/// new string after the last seeded element. A concurrent insertion inside the tombstoned run is
-/// not named, so it survives the replacement; a re-delivery of the same edit is a no-op because
-/// the author ids are derived from the edit itself.
+/// new string as a root run. A concurrent run is a root run too, so both sort beside each other
+/// instead of one disappearing behind a tombstone whose anchor the receiver never had; a
+/// re-delivery of the same edit is a no-op because the author ids are derived from the edit itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TextEdit {
     /// The string the author edited.
@@ -82,9 +103,10 @@ impl TextEdit {
                 TextOp::Delete { .. } => None,
             })
             .collect::<Vec<_>>();
-        // The new run follows the last seeded element (or starts the text when the base is empty),
-        // so a concurrent insert anchored there stays before the author's characters.
-        let mut anchor = base.chars().count().checked_sub(1).map(|index| ElementId { replica: SEED_REPLICA, counter: index as u64 });
+        // The new run hangs from the root. A replica that never seeded this text (a compacted
+        // join) has no anchor to wait for, and a concurrent run anchored at the root sorts beside
+        // this one instead of disappearing behind a tombstone.
+        let mut anchor = None;
         for (counter, scalar) in chars.into_iter().enumerate() {
             let id = ElementId { replica: author, counter: counter as u64 };
             ops.push(TextOp::Insert { id, after: anchor, text: scalar });
@@ -107,10 +129,9 @@ impl TextEdit {
     ///
     /// The seeded ids are per index, so a replica that holds a different string still applies the
     /// tombstones and the insertion to the characters at those positions. Edits written over the
-    /// same base are idempotent and order-independent in the shared engine; the current seam uses
-    /// this to render a replay onto the base, and the persistent session store will use it for a
-    /// concurrent third string. Until that store exists `apply_text` refuses a third string rather
-    /// than guessing where its ids belong.
+    /// same base are idempotent and order-independent in the shared engine. A session does not
+    /// render an edit in isolation: it merges the log into its persistent [`TextStore`], which
+    /// keeps a concurrent third string instead of refusing it.
     pub fn render_onto(&self, current: &str) -> Result<String, TextError> {
         let store = TextStore::new(SCRATCH_DOCUMENT);
         let text = TextId::new("photocraft:text-edit");
@@ -142,6 +163,22 @@ fn author_replica(base: &str, after: &str) -> ReplicaId {
     ReplicaId(hash.max(1))
 }
 
+/// Every character id the state still renders: an insert minus its tombstone. The reading order
+/// is the engine's, not this function's; the caller deletes them all, so the order does not matter.
+fn live_ids(state: &TextState) -> Vec<ElementId> {
+    let mut inserted = Vec::new();
+    let mut deleted = HashSet::new();
+    for op in state.ops() {
+        match op {
+            TextOp::Insert { id, .. } => inserted.push(id),
+            TextOp::Delete { id } => {
+                deleted.insert(id);
+            }
+        }
+    }
+    inserted.into_iter().filter(|id| !deleted.contains(id)).collect()
+}
+
 /// One replica's `Texts` boundary: the shared engine behind a document binding.
 ///
 /// The store is bound to a single document, the way a joined replica is. An operation for another
@@ -158,6 +195,49 @@ impl TextStore {
         TextStore { texts: CrdtTexts::new(), document: document.into() }
     }
 
+    /// A store bound to [`STORE_DOCUMENT`] and seeded from every text layer of `doc`.
+    ///
+    /// A session calls this with the authoritative document it joined from: the seeded characters
+    /// carry the same ids on every replica, so the author's deletion set names the characters the
+    /// receivers actually hold.
+    pub fn for_document(doc: &Document) -> TextStore {
+        let store = TextStore::new(STORE_DOCUMENT);
+        store.seed_document(doc);
+        store
+    }
+
+    /// Seed a text for every text layer of `doc` the store does not know yet. An existing text is
+    /// left as the journal built it.
+    pub fn seed_document(&self, doc: &Document) {
+        for (_, _, layer) in doc.walk() {
+            if let LayerContent::Text(text) = &layer.content {
+                let _ = self.ensure_with(&layer_text_id(layer.id), &text.text);
+            }
+        }
+    }
+
+    /// Re-seed a text whose reading differs from the authoritative string of `doc`.
+    ///
+    /// A resync adopts a document the store never followed to: the stale characters are dropped so
+    /// they cannot render beside the authoritative ones. The next delta over that string replaces
+    /// the whole reading on every replica, so the differing ids do not reach another replica.
+    pub fn reset_document(&self, doc: &Document) {
+        for (_, _, layer) in doc.walk() {
+            let LayerContent::Text(text) = &layer.content else { continue };
+            let id = layer_text_id(layer.id);
+            match self.read(&id) {
+                Some(read) if read == text.text => {}
+                Some(_) => {
+                    let _ = self.delete_all(&id);
+                    let _ = self.apply_all(&id, &seed_ops(&text.text));
+                }
+                None => {
+                    let _ = self.ensure_with(&id, &text.text);
+                }
+            }
+        }
+    }
+
     /// The document this replica is bound to.
     pub fn document(&self) -> &DocumentId {
         &self.document
@@ -166,6 +246,14 @@ impl TextStore {
     /// Create `text` if it is absent and return its current state.
     pub fn ensure(&self, text: &TextId) -> Result<TextState, TextError> {
         self.texts.create(&self.document, text)
+    }
+
+    /// Create `text` seeded from `base` if the store has no operations for it yet, and return its
+    /// state. Seeding is deterministic: every replica that reaches this base without prior state
+    /// files the same characters under the same ids.
+    pub fn ensure_with(&self, text: &TextId, base: &str) -> Result<TextState, TextError> {
+        let state = self.ensure(text)?;
+        if state.ops().count() == 0 { self.apply_all(text, &seed_ops(base)) } else { Ok(state) }
     }
 
     /// A copy of the state of `text`, if this replica has created it.
@@ -190,6 +278,31 @@ impl TextStore {
             state = self.texts.apply(&self.document, text, op)?;
         }
         Ok(state)
+    }
+
+    /// Tombstone every live character the store holds for `text`. A redelivery is free: a delete
+    /// of an already deleted character is a no-op.
+    pub fn delete_all(&self, text: &TextId) -> Result<(), TextError> {
+        let Some(state) = self.snapshot(text) else {
+            return Ok(());
+        };
+        for id in live_ids(&state) {
+            self.merge_op(text, &TextOp::Delete { id })?;
+        }
+        Ok(())
+    }
+
+    /// Replace the whole reading of `text` with `after`, authored over `base`.
+    ///
+    /// The current characters are tombstoned and the new run is inserted with the ids
+    /// [`TextEdit::replace`] derives from `(base, after)`, so every replica that reaches the same
+    /// base inserts the same characters under the same ids and a re-delivery is free. Returns the
+    /// reading afterwards.
+    pub fn replace_with(&self, text: &TextId, base: &str, after: &str) -> Result<String, TextError> {
+        self.ensure_with(text, base)?;
+        self.delete_all(text)?;
+        self.apply_all(text, &TextEdit::replace(base, after).ops)?;
+        self.read(text).ok_or(TextError::Unknown)
     }
 
     fn bind(&self, document: &DocumentId) -> Result<(), TextError> {

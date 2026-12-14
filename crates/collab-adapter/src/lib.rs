@@ -122,7 +122,8 @@ pub mod ws;
 pub use codec::{DocumentCodec, NoCodec};
 pub use commit::{CommitReceipt, CommitSink, CommittedDocument, FailingSink};
 pub use delta::{
-    ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, diff, fingerprint, image_fingerprint, tile_fingerprint, tile_image,
+    ApplyError, ChangeSet, DiffError, SurfaceAddr, TileDelta, TileImage, TilePatch, apply, apply_with_texts, diff, fingerprint, image_fingerprint,
+    tile_fingerprint, tile_image,
 };
 pub use frame::{DEFAULT_DECODED_LIMIT, DEFAULT_FRAME_LIMIT, FrameError, decode, decode_batch, encode, encode_batch};
 pub use ids::{IDS_PER_REPLICA, LayerIdIssuer, Part, SERVER_ID_BASE, TileAddr, is_server_id, replica_base};
@@ -134,7 +135,7 @@ pub use seam::{Accepted, Delivery, Edit, Intent, Join, Peer, Presence, PresenceR
 pub use session::DocSession;
 pub use snapshot::{FailingSnapshot, Snapshot, SnapshotSink};
 pub use structure::{StructuralDelta, StructuralStep};
-pub use text::{SEED_REPLICA, TextEdit, TextStore, layer_text_id, parse_text_id, seed_ops};
+pub use text::{SEED_REPLICA, STORE_DOCUMENT, TextEdit, TextStore, layer_text_id, parse_text_id, seed_ops};
 pub use transport::Link;
 // The shared RFC-0020 text contract, re-exported so a host (the codec, the server) speaks the
 // same types without naming the dependency separately.

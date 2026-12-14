@@ -24,7 +24,7 @@ use photocraft_raster::Surface;
 use crate::delta::{ApplyError, DiffError};
 use crate::ids::{Part, TileAddr};
 use crate::props::{PropertyKind, PropertySide, order_of};
-use crate::text::TextEdit;
+use crate::text::{TextEdit, TextStore};
 
 /// One structural change. Every variant names the state before the operation so the server can
 /// refuse it when another actor got there first, and the state after it so a redelivery is a
@@ -255,7 +255,7 @@ pub(crate) fn diff(before: &Document, after: &Document) -> Result<Vec<Structural
 /// parent or anchor is produced by a later delta is retried after that delta lands, and deletions
 /// run last so a layer moved out of a group survives its removal. Every `apply_*` validates before
 /// it mutates, so a deferred delta leaves the document untouched and a retry is safe.
-pub(crate) fn apply_set(doc: &mut Document, deltas: &[StructuralDelta]) -> Result<(), ApplyError> {
+pub(crate) fn apply_set(doc: &mut Document, deltas: &[StructuralDelta], texts: Option<&TextStore>) -> Result<(), ApplyError> {
     let mut deferred: Vec<&StructuralDelta> = Vec::new();
     let mut deletes: Vec<&StructuralDelta> = Vec::new();
     for delta in deltas {
@@ -269,7 +269,7 @@ pub(crate) fn apply_set(doc: &mut Document, deltas: &[StructuralDelta]) -> Resul
         let mut blocked: Option<ApplyError> = None;
         let mut still = Vec::with_capacity(deferred.len());
         for delta in deferred {
-            match apply(doc, delta) {
+            match apply(doc, delta, texts) {
                 Ok(()) => progress = true,
                 Err(error) => {
                     blocked.get_or_insert(error);
@@ -283,7 +283,7 @@ pub(crate) fn apply_set(doc: &mut Document, deltas: &[StructuralDelta]) -> Resul
         deferred = still;
     }
     for delta in deletes {
-        apply(doc, delta)?;
+        apply(doc, delta, texts)?;
     }
     Ok(())
 }
@@ -291,7 +291,7 @@ pub(crate) fn apply_set(doc: &mut Document, deltas: &[StructuralDelta]) -> Resul
 /// Apply one structural delta. Idempotent on the side the document already holds; otherwise a
 /// placement or value another actor changed first is refused. The caller stages the document, so a
 /// refusal never leaves a half-applied stack.
-pub(crate) fn apply(doc: &mut Document, delta: &StructuralDelta) -> Result<(), ApplyError> {
+pub(crate) fn apply(doc: &mut Document, delta: &StructuralDelta, texts: Option<&TextStore>) -> Result<(), ApplyError> {
     match delta {
         StructuralDelta::Create { layer, parent, above } => apply_create(doc, layer, *parent, *above),
         StructuralDelta::Delete { layer, parent } => apply_delete(doc, *layer, *parent),
@@ -300,7 +300,7 @@ pub(crate) fn apply(doc: &mut Document, delta: &StructuralDelta) -> Result<(), A
         }
         StructuralDelta::Mask { layer, before, after } => apply_mask(doc, *layer, before, after),
         StructuralDelta::Smart { layer, before, after } => apply_smart(doc, *layer, before, after),
-        StructuralDelta::Text { layer, before, after, edit } => apply_text(doc, *layer, before, after, edit.as_ref()),
+        StructuralDelta::Text { layer, before, after, edit } => apply_text(doc, *layer, before, after, edit.as_ref(), texts),
         StructuralDelta::Content { layer, before, after } => apply_content(doc, *layer, before, after),
     }
 }
@@ -515,7 +515,14 @@ fn apply_smart(doc: &mut Document, layer: LayerId, before: &SmartObject, after: 
     Ok(())
 }
 
-fn apply_text(doc: &mut Document, layer: LayerId, before: &TextLayer, after: &TextLayer, edit: Option<&TextEdit>) -> Result<(), ApplyError> {
+fn apply_text(
+    doc: &mut Document,
+    layer: LayerId,
+    before: &TextLayer,
+    after: &TextLayer,
+    edit: Option<&TextEdit>,
+    texts: Option<&TextStore>,
+) -> Result<(), ApplyError> {
     let current = doc.layer(layer).ok_or(ApplyError::NoLayer(layer))?;
     let LayerContent::Text(current) = &current.content else {
         return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
@@ -528,32 +535,66 @@ fn apply_text(doc: &mut Document, layer: LayerId, before: &TextLayer, after: &Te
     if !same_text_style(current, before) {
         return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
     }
-    let text = if current.text == before.text {
-        match edit {
-            // Re-render the author's operation log through the shared engine. The result must be
-            // the `after` the author sent; a codec or engine mismatch refuses rather than writing
-            // a string the author never saw.
-            Some(edit) => {
-                let rendered = edit.render().map_err(|_| ApplyError::PropertyConflict { layer, property: PropertyKind::Text })?;
-                if rendered != after.text {
-                    return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
+    let text = match texts {
+        // A session or a room keeps the persistent store: the string is the store's reading, so a
+        // concurrent third string merges instead of refusing the delta.
+        Some(store) => merged_text(store, layer, current, after, edit)?,
+        None => {
+            // The stateless path (a delta validated by `diff`, a direct `UndoLog`): render the
+            // author's log over the base and refuse anything the engine does not reproduce.
+            if current.text == before.text {
+                match edit {
+                    Some(edit) => {
+                        let rendered = edit.render().map_err(|_| ApplyError::PropertyConflict { layer, property: PropertyKind::Text })?;
+                        if rendered != after.text {
+                            return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
+                        }
+                        rendered
+                    }
+                    None => after.text.clone(),
                 }
-                rendered
+            } else if current.text == after.text {
+                after.text.clone()
+            } else {
+                // No store to merge the third string into; the conservative step is a refusal the
+                // author retries against the document as it now reads (ADR-0010 §3).
+                return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
             }
-            None => after.text.clone(),
         }
-    } else if current.text == after.text {
-        after.text.clone()
-    } else {
-        // The replica holds a third string. Merging it here would need the session's persistent
-        // text store; without one the conservative step is a refusal the author retries against
-        // the document as it now reads (ADR-0010 §3). A repeated delivery still lands above.
-        return Err(ApplyError::PropertyConflict { layer, property: PropertyKind::Text });
     };
     let mut next = after.clone();
     next.text = text;
     doc.layer_mut(layer).ok_or(ApplyError::NoLayer(layer))?.content = LayerContent::Text(next);
     Ok(())
+}
+
+/// The string the store holds after merging one text delta.
+///
+/// The delta is authored over `edit.base` (or over the current string when it carries no log, the
+/// undo path). When this replica's string is that base — the ordinary case and every sequential
+/// edit — the whole reading is replaced through the store, so ids the replica seeded differently
+/// do not matter. When it holds a third string, the author's log is merged beside the local run:
+/// the shared engine keeps both, which is the convergence a lock-free text path promises.
+fn merged_text(store: &TextStore, layer: LayerId, current: &TextLayer, after: &TextLayer, edit: Option<&TextEdit>) -> Result<String, ApplyError> {
+    let conflict = || ApplyError::PropertyConflict { layer, property: PropertyKind::Text };
+    let id = crate::text::layer_text_id(layer);
+    match edit {
+        Some(edit) => {
+            store.ensure_with(&id, &edit.base).map_err(|_| conflict())?;
+            let base_known = current.text == edit.base || store.read(&id).as_deref() == Some(edit.base.as_str());
+            if base_known {
+                store.replace_with(&id, &edit.base, &after.text).map_err(|_| conflict())
+            } else {
+                store.apply_all(&id, &edit.ops).map_err(|_| conflict())?;
+                store.read(&id).ok_or_else(conflict)
+            }
+        }
+        None => {
+            // A delta without a log (an inverse of a text step) is still a whole-string step: it
+            // lands only over the string it replaced, and the store follows the document.
+            if current.text != after.text { store.replace_with(&id, &current.text, &after.text).map_err(|_| conflict()) } else { Ok(after.text.clone()) }
+        }
+    }
 }
 
 fn apply_content(doc: &mut Document, layer: LayerId, before: &LayerContent, after: &LayerContent) -> Result<(), ApplyError> {
