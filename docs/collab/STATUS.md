@@ -5,33 +5,32 @@
 ## 5.57 — 2026-12-14 — инкремент 25: постоянный `TextStore` в `SessionCore`/`Room`
 
 - Код `collab/increment25-textstore` (`b8316e9d3e`, +363/−58): `SessionCore` и
-  `Room` держат `TextStore` (`STORE_DOCUMENT`): join/открытие документа засевают
-  его строками авторитетного документа (`seed_document`), журнал кормит каждым
-  текст-дельтом, resync — `reset_document`. `apply_with_texts` (публичный рядом
-  с `apply`): известная база → замена всей строки через стор (все живые id —
-  tombstone, новый прогон с content-derived id); третья конкурентная строка →
-  слияние лога автора рядом с локальным, без `PropertyConflict`. Вставки
-  `TextEdit` висят от корня (реплика из сжатого документа не теряет прогон).
-  `Room::submit` секвенирует устаревшую text-only дельту (текст lock-free по
-  RFC-0020); `apply` без стора и прямой `UndoLog` — прежний whole-value путь.
-- Conformance: адаптер **16 unit + 115 it** (новые: sequential replace,
-  concurrent merge в двух порядках, реплика без базы, две `DocSession` на
-  `MockRelay` — обе и комната сходятся); io collab 16/16. `cargo fmt --check`
-  и clippy `-D warnings --all-targets` (адаптер/io/server) чисто.
-- Гейт `agents` (gate-env, `NEXTEST_TEST_THREADS=8`): fmt, egui-fork, clippy,
-  layers, panel-commands, test-binaries, script-hosts, scorecard — зелёные;
-  nextest **24 658/24 659** (92 skipped), единственный red — известный
-  `automation::it mcp_wait` («not enough working memory», среда/бюджет при
-  8 процессах; повторный прогон — тот же red), изолированно `mcp_wait` **8/8**;
-  panic_hunt **8/8**, doctest, wasm (23 crates + io heif), i18n — отдельно на
-  той же голове зелёные.
+  `Room` держат `TextStore` (`STORE_DOCUMENT`): join/документ засевают его
+  (`seed_document`), журнал кормит дельты, resync — `reset_document`.
+  `apply_with_texts`: известная база → замена всей строки через стор (живые id
+  в tombstone, новый прогон с content-derived id); третья конкурентная строка →
+  слияние лога автора рядом (без `PropertyConflict`); вставки `TextEdit` от
+  корня. `Room::submit` секвенирует устаревшую text-only дельту; `apply` без
+  стора и прямой `UndoLog` — прежний whole-value путь.
+- Conformance: адаптер **16 unit + 115 it** (sequential replace, concurrent
+  merge в двух порядках, реплика без базы, две `DocSession` на `MockRelay`);
+  io collab 16/16; fmt и clippy `-D warnings --all-targets` чисто.
+- Гейт `agents` (gate-env, 8 процессов) на merge-голове: 8 шагов зелёные;
+  nextest **26 342/26 343** (94 skipped), единственный red — известный
+  `mcp_wait` («not enough working memory»; повторено — тот же red),
+  изолированно **8/8**; panic_hunt 8/8, doctest, wasm (23 crates + io heif),
+  i18n — отдельно на той же голове зелёные.
+- Дрейф: `origin/main` `86c5a87da9` (+2670) merge `0deca6df36`, behind 0.
+  Конфликты `Cargo.toml` (framework `a7dccb62`, форк-пины `83724dbd`
+  сохранены) и `apps/photocraft-web/src/web.rs` (Find bindings + collab-lane).
+  `.github` побайтно `fork/main`; `Cargo.lock` — `craft-web-host` на
+  `a7dccb62`; `craft-i18n.rev` не менялся.
 - Push: `fork/collab/increment25-textstore` = код; truth
-  `collab/integration` FF на него + этот docs-коммит;
-  `collab/integration-main-candidate` FF = та же голова. Upstream-PR #21782
+  `collab/integration` = merge + этот docs-коммит;
+  `collab/integration-main-candidate` FF = та же голова. PR #21782
   `1665a2c016`, #16985 `453d2c57b0`, #16984 `732ed0b7d2` — open, MERGEABLE,
   головы не двигались.
-- Дальше — Next session §1: re-pin `craft-live`/`craft-crdt` на смерженные
-  #8139/#8201; дрейф `origin/main` — рутинный пункт.
+- Дальше — Next session §1 (re-pin #8139/#8201); дрейф — рутинный пункт.
 
 ## 5.56 — 2026-12-14 — дрейф main `24f7bc39ed`, truth `ea01900e5a` в форке, гейт 13/13 зелёный
 
