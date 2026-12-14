@@ -2,6 +2,30 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.55 — 2026-12-14 — дрейф main `c37b6c9720`, truth `50fc9a550f` в форке, гейт (red `mcp_wait`)
+
+- `origin/main` ушёл на 29 (`c37b6c9720`, база `268e3cb7a0`): merge `50fc9a550f`
+  в truth `7d31c9b505`, behind 0. Конфликтов нет — 15 файлов только код/тесты:
+  `crates/compose` (exposure, dark toe), `engine-core/cmd/image_cmds` (canvas
+  size background crop), `crates/gpu/compose.wgsl`, `ui-egui` (spot healing
+  reset tip, floating-window activate). `.github` побайтно `fork/main` (дифф
+  пуст); пины `craft-live`/`craft-crdt` `83724dbd` (форк) и остальные
+  `craft-*` `b0b8826f` (storytold), `Cargo.toml`/`Cargo.lock` merge не тронул.
+- Гейт `agents` по gate-env (`NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_I18N_DIR=i18n-e56d2624`, `CRAFT_FONTS_DIR=craft-fonts`): fmt,
+  egui-fork, clippy, layers, panel-commands, test-binaries, script-hosts,
+  scorecard — ok; nextest 24649/24650, единственный red — известный
+  `automation::it mcp_wait` (Gaussian Blur на 6000² отклонён «not enough
+  working memory» — среда/бюджет памяти, файл побайтно `origin/main`), не от
+  merge. Остальные шаги отдельно на той же голове: panic_hunt **8/8**,
+  doctest ok, wasm (L0–L5 + io/heif) ok, i18n ok.
+- Push: `fork/collab/integration` = `50fc9a550f` (было `8e13cf4fa8`),
+  `collab/integration-main-candidate` FF = та же голова.
+- Upstream-PR без изменений: #21782 `1665a2c016`, #16985 `453d2c57b0`,
+  #16984 `732ed0b7d2` — open, MERGEABLE, головы не двигались.
+- Дальше — Next session §1 (постоянный `TextStore` в `SessionCore`/`Room`) и
+  re-pin #8139/#8201 (§2); `origin/main` позади 0.
+
 ## 5.54 — 2026-12-14 — дрейф main `215e66e4b9`, truth `8e13cf4fa8` в форке, известный red `mcp_wait`
 
 - `origin/main` ушёл за проход дважды: `69625b6dc5` (+39, merge `552d0d67a5`)
@@ -1502,7 +1526,7 @@ storytold-пин `b0b8826f`; PR #16984/#16985 не менялись. Гейт н
 2. Re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 — отдельный срез;
    сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold.
 3. Дрейф `origin/main` — рутинный пункт: merge, `.github` не менять, гейт,
-   push ключом форка; 2026-12-14 merge `14aceb3c5e` (behind 0 тогда), к концу
-   прохода origin/main +39 — следующий drift-проход.
+   push ключом форка; 2026-12-14 merge `50fc9a550f` (`c37b6c9720`, behind 0),
+   до того `552d0d67a5` и `8e13cf4fa8` — следующий drift-проход по дрейфу.
 4. Развёртывание кабинета (сертификат, ключ, каталог стора, адрес листенера) —
    у деплоя кабинета, не у кода проекта.
