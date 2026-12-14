@@ -22,8 +22,10 @@
   `RAYON_NUM_THREADS` отдельным замером.
 - Команда гейта — `docs/collab/adapters.md` §Гейты и инструкции envoy/AGENTS.
 - Дрейф: `origin/main` `85bd4c8947` (+8, Image Processor Run Action) влит
-  merge `14aceb3c5e`, behind 0; `.github` побайтно `fork/main`, пины
-  `craft-*`/`Cargo.lock` не тронуты.
+  merge `14aceb3c5e` (behind 0 на момент merge); `.github` побайтно
+  `fork/main`, пины `craft-*`/`Cargo.lock` не тронуты. За проход upstream
+  ушёл ещё на 39 коммитов (ui-egui: Art History/Mixer/Color Lookup) —
+  следующий drift-проход.
 - Полный гейт на объединённом дереве (потолок 8): lint 8/8 ok; тесты
   24582/24591; 9 red — среда: 8 `camera_raw_scope` (scratch-диск: 50G <
   5 % тома = 50.3G, спилл на паузе) и `mcp_wait` (память). После освобождения
@@ -1472,6 +1474,7 @@ storytold-пин `b0b8826f`; PR #16984/#16985 не менялись. Гейт н
 2. Re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 — отдельный срез;
    сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold.
 3. Дрейф `origin/main` — рутинный пункт: merge, `.github` не менять, гейт,
-   push ключом форка; 2026-12-14 behind 0 (`14aceb3c5e`).
+   push ключом форка; 2026-12-14 merge `14aceb3c5e` (behind 0 тогда), к концу
+   прохода origin/main +39 — следующий drift-проход.
 4. Развёртывание кабинета (сертификат, ключ, каталог стора, адрес листенера) —
    у деплоя кабинета, не у кода проекта.
