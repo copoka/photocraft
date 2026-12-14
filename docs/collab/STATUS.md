@@ -2,6 +2,35 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.53 — 2026-12-14 — потолок гейта: 8 тестовых процессов, дрейф `85bd4c8947`
+
+- Пункт `photocraft-gate-parallelism-20261213` закрыт: один `cargo xtask ci`
+  больше не запускает nextest с `num-cpus` (20 на agents). Потолок задаёт
+  окружение гейта — `NEXTEST_TEST_THREADS=8` (nextest 0.9.152, env
+  `--test-threads`) и `RUST_TEST_THREADS=8` (libtest, doctest-шаг). Код и
+  `.config/nextest.toml` не менялись, upstream-CI (`.github`) не затронут:
+  потолок локальный для `agents`.
+- Замер на truth `c72e58797d` (`cargo xtask ci tests`, сэмплер 1 Гц по дереву
+  гейта, пики и среднее):
+  до (default) — 20 тест-процессов, load1 217.14, 14.04 ядра в среднем,
+  wall 1113 с, rc=1 (`mcp_wait` — рабочая память);
+  после (8) — 8 тест-бинарников + 2 порождённых приложения = пик 10,
+  load1 106.16, 7.28 ядра, wall 2197 с, rc=0 — известный red прошёл.
+- Итог: гейт занимает ~7.3 из 20 ядер вместо ~14, load1 вдвое ниже; пик всё
+  ещё выше 2× ядер, потому что его дают внутренние rayon-пулы тестов, а не
+  число процессов. Следующий рычаг, если хост останется тесным, —
+  `RAYON_NUM_THREADS` отдельным замером.
+- Команда гейта — `docs/collab/adapters.md` §Гейты и инструкции envoy/AGENTS.
+- Дрейф: `origin/main` `85bd4c8947` (+8, Image Processor Run Action) влит
+  merge `14aceb3c5e`, behind 0; `.github` побайтно `fork/main`, пины
+  `craft-*`/`Cargo.lock` не тронуты.
+- Полный гейт на объединённом дереве (потолок 8): lint 8/8 ok; тесты
+  24582/24591; 9 red — среда: 8 `camera_raw_scope` (scratch-диск: 50G <
+  5 % тома = 50.3G, спилл на паузе) и `mcp_wait` (память). После освобождения
+  места camera_raw 8/8 зелёные; `mcp_wait` воспроизводится изолированно —
+  среда, не merge. Остальные шаги: panic_hunt 8/8, doctest, i18n, wasm
+  (23 крейта + io/heif) — ok.
+
 ## 5.52 — 2026-12-13 — дрейф origin/main `eb94d212d5` (14 коммитов) в truth
 
 - `git fetch origin`: `collab/integration` (`a51a4d29fe`) отставала на 14, впереди
@@ -1427,13 +1456,15 @@
 
 ## Next session
 
-Truth `collab/integration` несёт инкременты 21–24 и запись 5.51: приёмка
+Truth `collab/integration` несёт инкременты 21–24 и записи 5.51–5.53: приёмка
 `docs/collab/acceptance.md` закрыта **8/8**, браузерный стенд `e2e` даёт 3×3
 (Chromium/Firefox/WebKit), стор кабинета хранит историю коммитов
 (`latest`/`versions`/`read`), текст слоя идёт через общий `craft_live::Texts`
 (`TextStore`/`TextEdit`, пин `copoka/craft-libs` `83724dbd`). `.github`
-побайтно `fork/main`; drift-merge поднял storytold-пин до `b0b8826f`
-(`origin/main` `adfaf707e4` влит `b06e9637`); PR #16984/#16985 не менялись.
+побайтно `fork/main`; drift-merge `85bd4c8947` влит (`14aceb3c5e`, behind 0),
+storytold-пин `b0b8826f`; PR #16984/#16985 не менялись. Гейт на `agents` идёт
+с потолком 8 тестовых процессов (`NEXTEST_TEST_THREADS=8`, 5.53) — не убирать
+без отдельного замера.
 
 1. Lock-free текст: постоянный `TextStore` в `SessionCore`/`Room` (сид из
    авторитетного документа, реплей журнала), затем третья конкурентная строка
@@ -1441,6 +1472,6 @@ Truth `collab/integration` несёт инкременты 21–24 и запис
 2. Re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 — отдельный срез;
    сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold.
 3. Дрейф `origin/main` — рутинный пункт: merge, `.github` не менять, гейт,
-   push ключом форка.
+   push ключом форка; 2026-12-14 behind 0 (`14aceb3c5e`).
 4. Развёртывание кабинета (сертификат, ключ, каталог стора, адрес листенера) —
    у деплоя кабинета, не у кода проекта.

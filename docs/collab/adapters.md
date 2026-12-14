@@ -729,6 +729,15 @@
 - `cargo xtask layers`
 - для затронутого движка (если понадобится) — `cargo test -p photocraft-engine`
 
+- Полный гейт на `agents` — один прогон с потолком в 8 тестовых процессов:
+  `umask 022; CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4 NEXTEST_TEST_THREADS=8
+  RUST_TEST_THREADS=8 CRAFT_FONTS_DIR=… CRAFT_I18N_DIR=… cargo xtask ci`.
+  nextest по умолчанию берёт `num-cpus` (20 на agents), а на хосте
+  одновременно идут гейты соседей; 20 параллельных тест-процессов дают
+  load1 ~190 и ломают timing-тесты на неизменённом коде. Код и
+  `.config/nextest.toml` не менялись: потолок задаёт окружение гейта, поэтому
+  upstream-CI (`.github`) не затрагивается. Замер до/после — STATUS 5.53.
+
 - Форк-CI: ветка `gate/rfc0020-adapter` теперь `668b355109`
   (`origin/main` `2cab7a8ca1` + merge `89be90f240` + merge `a60eccfcf4`,
   `.github` закреплён на `fork/main`). Диспатч `ci.yml` 2026-12-09 вернул
