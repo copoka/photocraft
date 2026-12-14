@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.58 — 2026-12-14 — дрейф main `6040789a9d` (+77), truth в форке; гейт: два известных red
+
+- `origin/main` ушёл на 77 (35 файлов, +777/−231): Info units/rulers, Canvas
+  analysis bars, RAW-сохранение, 32-bit градиент, GPU/фото-тесты. Merge
+  `--no-ff` `5a7ad8a14b`, behind 0, конфликтов нет. `.github` побайтно
+  `fork/main` (дифф пуст); пины `craft-live`/`craft-crdt` `83724dbd` и
+  остальные `craft-*` `b0b8826f` не тронуты, `Cargo.toml`/`Cargo.lock` merge
+  не менял.
+- Гейт `agents` по gate-env (`NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_I18N_DIR=i18n-e56d2624`, `CRAFT_FONTS_DIR=craft-fonts`) на
+  merge-голове: lint-шаги (fmt, egui-fork, clippy, layers, panel-commands,
+  test-binaries, script-hosts, scorecard) — ok; nextest **26351/26353**
+  (94 skipped), два red: известный `automation::it mcp_wait` (граница памяти
+  среды) и `canvas::move_ui::tests::a_costly_drag_shows_a_snapshot_and_its_drop_redraws_where_the_layers_land`
+  — тот же файл побайтно `origin/main` (был в truth до merge): снапшот
+  успевает прийти в кадрах доставки Move, и `display_doc` уже не `None`;
+  изолированно 2/3 прогона зелёные — upstream-флейк, не merge.
+- Остальные шаги на той же голове отдельно: panic_hunt **8/8**, doctest,
+  wasm, i18n — зелёные.
+- Push: `fork/collab/integration` = merge `5a7ad8a14b` + этот docs-коммит;
+  `collab/integration-main-candidate` FF = та же голова. Upstream-PR
+  #21782 `1665a2c016`, #16985 `453d2c57b0`, #16984 `732ed0b7d2` — open,
+  MERGEABLE, головы не двигались.
+- Дальше — Next session §1 (re-pin #8139/#8201); флейк move-снапшота —
+  отдельный пункт (стабилизировать тест, upstream-PR не в этом проходе).
+
 ## 5.57 — 2026-12-14 — инкремент 25: постоянный `TextStore` в `SessionCore`/`Room`
 
 - Код `collab/increment25-textstore` (`b8316e9d3e`, +363/−58): `SessionCore` и
@@ -1580,7 +1606,10 @@ storytold-пин `b0b8826f`; PR #16984/#16985 не менялись. Гейт н
 1. Re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 — отдельный срез;
    сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold.
 2. Дрейф `origin/main` — рутинный пункт: merge, `.github` не менять, гейт,
-   push ключом форка; 2026-12-14 merge `ea01900e5a` (`24f7bc39ed`, behind 0),
-   до того `50fc9a550f`, `8e13cf4fa8` и `552d0d67a5` — следующий drift-проход.
+   push ключом форка; 2026-12-14 merge `5a7ad8a14b` (`6040789a9d`, +77,
+   behind 0), до него `0deca6df36` (`86c5a87da9`), `ea01900e5a`
+   (`24f7bc39ed`), `50fc9a550f`, `8e13cf4fa8`, `552d0d67a5` — следующий
+   drift-проход. Известные red гейта — `mcp_wait` и флейк move-снапшота
+   (изолированно 2/3); не считать merge-блокером, но и не зелёным.
 3. Развёртывание кабинета (сертификат, ключ, каталог стора, адрес листенера) —
    у деплоя кабинета, не у кода проекта.
