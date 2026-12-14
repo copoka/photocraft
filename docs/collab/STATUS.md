@@ -2,6 +2,34 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.54 — 2026-12-14 — дрейф main `215e66e4b9`, truth `8e13cf4fa8` в форке, известный red `mcp_wait`
+
+- `origin/main` ушёл за проход дважды: `69625b6dc5` (+39, merge `552d0d67a5`)
+  и `215e66e4b9` (+14 — Color Settings #14227, HDR Toning #14737); merge
+  `8e13cf4fa8`, behind 0. Конфликтов нет: 14 коммитов трогают только
+  `crates/ui-egui/src/dialogs*`. `.github` побайтно `fork/main`, пины
+  `83724dbd`/`b0b8826f` и `Cargo.toml`/`Cargo.lock` merge не тронул.
+- Push: `fork/collab/integration` и `collab/integration-main-candidate` =
+  `8e13cf4fa8` (было `3b0c4f631e`), проверено `git ls-remote`.
+- Гейт на `agents` по gate-env (`NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_I18N_DIR=i18n-e56d2624`): lint 8/8 ok; nextest 24631/24632, единственный
+  red — `automation::it mcp_wait::a_waited_…` (upstream, побайтно `origin/main`):
+  `Gaussian Blur` на 6000² отклонён `not enough working memory` за 5 мс.
+- Этот red — среда, не merge: он же на `552d0d67a5` (24615/24616) и в трёх
+  прогонах на `8e13cf4fa8`. Изолированно: pass (plain), pass с
+  `NEXTEST_TEST_THREADS=8` или `RUST_TEST_THREADS=8` по одному, fail с обоими и
+  с `=4`; `RAYON_NUM_THREADS=8` — fail, `=2` — pass; диск не решает (59 G и
+  208 G). Upstream сам пишет в `.config/nextest.toml`, что тест падает на
+  artcraft-подах. Остальные шаги отдельно на той же голове: panic_hunt 8/8,
+  doctest ok, wasm (23 крейта + io/heif) ok, i18n ok.
+- Диск: `target/debug/build` вырос до 303 G; чистка `out/` старше текущего дня
+  вернула 201 G (спиллу нужен запас > `total/20` = 50.3 G).
+- Upstream-PR без изменений: #21782 `1665a2c016`, #16985 `453d2c57b0`,
+  #16984 `732ed0b7d2` — open, `mergeable=true`, `unstable` (форк-Actions 422).
+- За проход `origin/main` ушёл ещё на 27 (`268e3cb7a0`, ui-egui canvas/spot
+  healing) — следующий drift-проход; затем Next session §1 (постоянный
+  `TextStore` в `SessionCore`/`Room`) и re-pin #8139/#8201.
+
 ## 5.53 — 2026-12-14 — потолок гейта: 8 тестовых процессов, дрейф `85bd4c8947`
 
 - Пункт `photocraft-gate-parallelism-20261213` закрыт: один `cargo xtask ci`

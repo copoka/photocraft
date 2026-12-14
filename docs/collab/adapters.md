@@ -737,6 +737,17 @@
   load1 ~190 и ломают timing-тесты на неизменённом коде. Код и
   `.config/nextest.toml` не менялись: потолок задаёт окружение гейта, поэтому
   upstream-CI (`.github`) не затрагивается. Замер до/после — STATUS 5.53.
+- Известный флейк среды — `photocraft-automation::it mcp_wait::a_waited_…`
+  (6000², blur radius 1000): `Gaussian Blur` на границе бюджета рабочей памяти
+  отвечает `not enough working memory`. 2026-12-14 файл побайтно `origin/main`;
+  изолированно 11/11, но `NEXTEST_TEST_THREADS=8` — pass, `=4` — fail, оба
+  `NEXTEST`+`RUST_TEST_THREADS=8` — fail; `RAYON_NUM_THREADS` не рычаг
+  (8 — fail, 2 — pass), диск не решает (59 G и 208 G — тот же red). Сам
+  upstream отмечает в `.config/nextest.toml`, что тест часто падает на
+  artcraft-подах. Поэтому «красный» в этом месте — среда, а не merge.
+- Диск: `target/debug/build` накапливает старые `out/` до ~300 G; чистка
+  каталогов старше текущего дня вернула 201 G (2026-12-14). Спиллу и
+  camera_raw нужен запас больше `total/20` (50.3 G на этом томе).
 
 - Форк-CI: ветка `gate/rfc0020-adapter` теперь `668b355109`
   (`origin/main` `2cab7a8ca1` + merge `89be90f240` + merge `a60eccfcf4`,
