@@ -6,10 +6,11 @@
 
 - `origin/main` ушёл на 77 (35 файлов, +777/−231): Info units/rulers, Canvas
   analysis bars, RAW-сохранение, 32-bit градиент, GPU/фото-тесты. Merge
-  `--no-ff` `5a7ad8a14b`, behind 0, конфликтов нет. `.github` побайтно
-  `fork/main` (дифф пуст); пины `craft-live`/`craft-crdt` `83724dbd` и
-  остальные `craft-*` `b0b8826f` не тронуты, `Cargo.toml`/`Cargo.lock` merge
-  не менял.
+  `--no-ff` `5a7ad8a14b` (на момент merge behind 0), конфликтов нет; пока шёл
+  гейт, `origin/main` ушёл на `3ca61b026c` (+40, 21 файл) — следующий
+  рутинный merge. `.github` побайтно `fork/main` (дифф пуст); пины
+  `craft-live`/`craft-crdt` `83724dbd` и остальные `craft-*` `b0b8826f` не
+  тронуты, `Cargo.toml`/`Cargo.lock` merge не менял.
 - Гейт `agents` по gate-env (`NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
   `CRAFT_I18N_DIR=i18n-e56d2624`, `CRAFT_FONTS_DIR=craft-fonts`) на
   merge-голове: lint-шаги (fmt, egui-fork, clippy, layers, panel-commands,
@@ -1607,9 +1608,10 @@ storytold-пин `b0b8826f`; PR #16984/#16985 не менялись. Гейт н
    сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold.
 2. Дрейф `origin/main` — рутинный пункт: merge, `.github` не менять, гейт,
    push ключом форка; 2026-12-14 merge `5a7ad8a14b` (`6040789a9d`, +77,
-   behind 0), до него `0deca6df36` (`86c5a87da9`), `ea01900e5a`
-   (`24f7bc39ed`), `50fc9a550f`, `8e13cf4fa8`, `552d0d67a5` — следующий
-   drift-проход. Известные red гейта — `mcp_wait` и флейк move-снапшота
-   (изолированно 2/3); не считать merge-блокером, но и не зелёным.
+   behind 0 на момент merge), до него `0deca6df36` (`86c5a87da9`),
+   `ea01900e5a` (`24f7bc39ed`), `50fc9a550f`, `8e13cf4fa8`, `552d0d67a5` —
+   следующий дрейф `3ca61b026c` (+40). Известные red гейта — `mcp_wait` и
+   флейк move-снапшота (изолированно 2/3); не считать merge-блокером, но и
+   не зелёным.
 3. Развёртывание кабинета (сертификат, ключ, каталог стора, адрес листенера) —
    у деплоя кабинета, не у кода проекта.
