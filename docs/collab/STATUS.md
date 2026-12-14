@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.56 — 2026-12-14 — дрейф main `24f7bc39ed`, truth `ea01900e5a` в форке, гейт 13/13 зелёный
+
+- `origin/main` ушёл на 7 (база `c37b6c9720`): Type Resolve Missing Fonts
+  #18323 (три коммита), Select All/Deselect All в data points dialog, merge
+  #18615 и #18437. Merge `ea01900e5a`, behind 0, конфликтов нет — четыре файла
+  код/тесты: `engine-core/cmd/type_extra_cmds.rs` (+ новый
+  `type_missing_fonts_enabled_tests.rs`), `ui-egui/tools/analysis/dialogs.rs`
+  (+ `data_points_select_all_tests.rs`). `.github` побайтно `fork/main` (дифф
+  пуст), пины `83724dbd`/`b0b8826f` и `Cargo.toml`/`Cargo.lock` не тронуты.
+- Гейт `agents` по gate-env (`NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_I18N_DIR=i18n-e56d2624`, `CRAFT_FONTS_DIR=craft-fonts`): **все 13
+  шагов** (fmt, egui-fork, clippy, layers, panel-commands, test-binaries,
+  script-hosts, scorecard, test, panic_hunt, doctest, wasm, i18n); nextest
+  **24 655/24 655** (92 skipped), panic_hunt 8/8. Известный `mcp_wait` в этом
+  прогоне прошёл — красных нет, среда совпала.
+- Push: `fork/collab/integration` = `ea01900e5a` (было `10fa6342`),
+  `collab/integration-main-candidate` FF = та же голова; проверено
+  `git ls-remote`.
+- Upstream-PR без изменений: #21782 `1665a2c016`, #16985 `453d2c57b0`,
+  #16984 `732ed0b7d2` — open, `mergeable=true`, головы не двигались.
+- Агентский файл `.opencode/agents/photocraft-envoy.md` сверен с фазой:
+  Phase 1 + ADR-0021/0027, упоминаний Phase 0 нет; дрейф-пункт дополнен.
+- Дальше — Next session §1: постоянный `TextStore` в `SessionCore`/`Room`
+  (сид из авторитетного документа, реплей журнала), затем re-pin #8139/#8201
+  (§2); `origin/main` позади 0.
+
 ## 5.55 — 2026-12-14 — дрейф main `c37b6c9720`, truth `50fc9a550f` в форке, гейт (red `mcp_wait`)
 
 - `origin/main` ушёл на 29 (`c37b6c9720`, база `268e3cb7a0`): merge `50fc9a550f`
