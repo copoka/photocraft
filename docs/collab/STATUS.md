@@ -2,6 +2,27 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.62 — 2026-12-14 — дрейф main `df871efe62` (+20), truth в форке; гейт 13/13 зелёный (26409/26409)
+
+- `origin/main` ушёл на 20 коммитов от базы `8647328ccf` (11 файлов, +469/−44):
+  PSD banded-маска #8612, Custom Pixel Aspect Ratio #9950, датирование оценок
+  #5381, merge #10262/#10215/#6070. Merge `--no-ff` `0060e77311`, конфликтов
+  нет, behind 0. `.github` побайтно `fork/main` (дифф пуст); пины
+  `craft-live`/`craft-crdt` `83724dbd` и `Cargo.lock` merge не тронул.
+- Гейт `agents` по gate-env (`CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`, `CRAFT_I18N_DIR=i18n-e56d2624`,
+  `CRAFT_FONTS_DIR=craft-fonts`) на merge-голове: **все 13 шагов пройдены**
+  (fmt, egui-fork, clippy, layers, panel-commands, test-binaries, script-hosts,
+  scorecard, test, panic_hunt, doctest, wasm, i18n). nextest **26409/26409**
+  (94 skipped), panic_hunt **8/8** (2 skipped); известный `mcp_wait` в этом
+  прогоне прошёл, red нет.
+- Push: `fork/collab/integration` = merge `0060e77311` + этот docs-коммит;
+  `collab/integration-main-candidate` FF = та же голова. Upstream-PR
+  #21782 `1665a2c016`, #16985 `453d2c57b0`, #16984 `732ed0b7d2` — open,
+  MERGEABLE, головы не двигались.
+- Дальше — Next session §1 (re-pin #8139/#8201); дрейф `origin/main` — рутинный
+  пункт.
+
 ## 5.61 — 2026-12-14 — дрейф main `8647328ccf` (+12, merge #9218), truth в форке; гейт: `mcp_wait` на 20-ядерном хосте
 
 - `origin/main` ушёл на 12 коммитов от базы `3dfa69e088` (12 файлов, +269/−19):
