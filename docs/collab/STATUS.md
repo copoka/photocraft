@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.64 — 2026-12-15 — дрейф main `6fc2a887a` (+101, актуальный `fa48a11149` +115), truth в форке; гейт: два средовых red (`mcp_wait`, `a_wait_dropped`)
+
+- `origin/main` ушёл на 115 коммитов от базы `df39d9971` (77 файлов,
+  +2937/−341): запрошенный `6fc2a887a` (+101: merge #11366/#10831/#9733/
+  #18892/#24448/#24412/#24414/#24400/#24409/#24375/#24250/#15434) и следом
+  `fa48a11149` (merge #9994/#18679/#18731/#24444/#12449, Color Table ACT,
+  Character axes, Window > Character). Merge `--no-ff` `b5bbd3adba`,
+  конфликтов нет, behind 0. `.github` побайтно `fork/main` (дифф пуст); пины
+  `craft-live`/`craft-crdt` `83724dbd` и `Cargo.lock` merge не тронул.
+- Гейт `agents` по gate-env (`CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`, `CRAFT_I18N_DIR=i18n-e56d2624`,
+  `CRAFT_FONTS_DIR=craft-fonts`) на merge-голове: lint-шаги (fmt, egui-fork,
+  clippy, layers, panel-commands, test-binaries, script-hosts, scorecard) — ok;
+  nextest **26498/26500** (94 skipped), два средовых red:
+  `automation::it mcp_wait` («not enough working memory», среда) и
+  `photocraft-automation server::tests::a_wait_dropped_before_its_job_starts_cancels_the_job`
+  («the job ended without being cancelled», та же среда); оба изолированно с
+  `RAYON_NUM_THREADS=4` PASS. Остальные шаги отдельно на той же голове:
+  panic_hunt **8/8** (2 skipped), doctest, wasm, i18n — зелёные.
+- Push: `fork/collab/integration` = merge `b5bbd3adba` + этот docs-коммит;
+  `collab/integration-main-candidate` FF = та же голова. Upstream-PR
+  #21782 `1665a2c016`, #16985 `453d2c57b0`, #16984 `732ed0b7d2` — open,
+  MERGEABLE, головы не двигались.
+- Дальше — Next session §1 (re-pin #8139/#8201); дрейф `origin/main` — рутинный
+  пункт.
+
 ## 5.63 — 2026-12-15 — дрейф main `df39d9971` (+77), truth в форке; гейт: два известных red (`mcp_wait` среды, флейк `move_ui`)
 
 - `origin/main` ушёл на 77 коммитов от базы `df871efe62` (60 файлов,
@@ -1725,23 +1751,24 @@ Truth `collab/integration` несёт инкременты 21–25 и запис
 (`latest`/`versions`/`read`), текст слоя идёт через общий `craft_live::Texts`
 (`TextStore`/`TextEdit`, пин `copoka/craft-libs` `83724dbd`), и этот стор
 постоянный в `SessionCore`/`Room` (третья конкурентная строка сливается).
-`.github` побайтно `fork/main`; drift-merge `1a14529c45` (`8647328ccf`, +12)
-влит (behind 0; до него `506e2f4b5e`/`3dfa69e088`, +5), storytold-пин
-`b0b8826f`; PR #16984/#16985 не менялись. Гейт на `agents` идёт с потолком 8
+`.github` побайтно `fork/main`; drift-merge `b5bbd3adba` (`fa48a11149`,
+включая `6fc2a887a` +101, +115) влит (behind 0; до него `b8998bb3b8`,
+`0060e77311`, `1a14529c45`, `506e2f4b5e`), storytold-пин `b0b8826f`; PR
+#16984/#16985/#21782 не менялись. Гейт на `agents` идёт с потолком 8
 тестовых процессов (`NEXTEST_TEST_THREADS=8`, 5.53) — не убирать без
 отдельного замера.
 
 1. Re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 — отдельный срез;
    сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold.
 2. Дрейф `origin/main` — рутинный пункт: merge, `.github` не менять, гейт,
-   push ключом форка; 2026-12-14 merge `1a14529c45` (`8647328ccf`, +12,
-   merge #9218, behind 0), до него `506e2f4b5e` (`3dfa69e088`, +5),
-   `179241fb0d` (`8bacbea7a6`, +47), `5a7ad8a14b` (`6040789a9d`, +77),
-   `0deca6df36` (`86c5a87da9`), `ea01900e5a` (`24f7bc39ed`).
+   push ключом форка; 2026-12-15 merge `b5bbd3adba` (`fa48a11149`, включая
+   `6fc2a887a` +101, +115; merge #11366… #12449), до него `b8998bb3b8`
+   (`df39d9971`), `0060e77311` (`df871efe62`), `1a14529c45` (`8647328ccf`),
+   `506e2f4b5e` (`3dfa69e088`).
    Известные red
-   гейта — `mcp_wait` (на 20-ядерном `agents` отказ admission по
-   rayon-потокам; с `RAYON_NUM_THREADS=4` зелёный, 5.61) и флейк
-   move-снапшота (изолированно зелёный); не считать merge-блокером, но и не
-   зелёным.
+   гейта — `mcp_wait` и `a_wait_dropped` (на 20-ядерном `agents` отказ
+   admission/таймаут рабочей памяти; с `RAYON_NUM_THREADS=4` оба зелёные,
+   5.61/5.64) и флейк move-снапшота (изолированно зелёный); не считать
+   merge-блокером, но и не зелёным.
 3. Развёртывание кабинета (сертификат, ключ, каталог стора, адрес листенера) —
    у деплоя кабинета, не у кода проекта.
