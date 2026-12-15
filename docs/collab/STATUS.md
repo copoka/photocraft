@@ -2,6 +2,34 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.63 — 2026-12-15 — дрейф main `df39d9971` (+77), truth в форке; гейт: два известных red (`mcp_wait` среды, флейк `move_ui`)
+
+- `origin/main` ушёл на 77 коммитов от базы `df871efe62` (60 файлов,
+  +1386/−167): merge #11525/#11059/#11015, strict ATN export (#11505–#11507),
+  границы lasso/HTML-таблиц/слайсов/shortcut, док Notes, Result New Document
+  для Multichannel (#14515), откат Save for Web, HDR Toning curve validation,
+  Gradient Overlay, shape pattern paint, CMYK Pen. Merge `--no-ff` `b8998bb3b8`,
+  конфликтов нет, behind 0. `.github` побайтно `fork/main` (дифф пуст); пины
+  `craft-live`/`craft-crdt` `83724dbd` и `Cargo.lock` merge не тронул
+  (в Cargo.toml — только `testgen` у `raster`/`engine`).
+- Гейт `agents` по gate-env (`CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`, `CRAFT_I18N_DIR=i18n-e56d2624`,
+  `CRAFT_FONTS_DIR=craft-fonts`) на merge-голове: lint-шаги (fmt, egui-fork,
+  clippy, layers, panel-commands, test-binaries, script-hosts, scorecard) — ok;
+  nextest **26439/26441** (94 skipped), два известных red:
+  `automation::it mcp_wait` (отказ admission «not enough working memory»;
+  изолированно с `RAYON_NUM_THREADS=4` PASS — среда) и
+  `canvas::move_ui::tests::a_costly_drag_shows_a_snapshot_and_its_drop_redraws_where_the_layers_land`
+  (upstream-флейк, файл merge не трогал; изолированно 1/3 PASS). Остальные шаги
+  на той же голове отдельно: panic_hunt **8/8** (2 skipped), doctest, wasm, i18n —
+  зелёные.
+- Push: `fork/collab/integration` = merge `b8998bb3b8` + этот docs-коммит;
+  `collab/integration-main-candidate` FF = та же голова. Upstream-PR
+  #21782 `1665a2c016`, #16985 `453d2c57b0`, #16984 `732ed0b7d2` — open,
+  MERGEABLE, головы не двигались.
+- Дальше — Next session §1 (re-pin #8139/#8201); дрейф `origin/main` — рутинный
+  пункт.
+
 ## 5.62 — 2026-12-14 — дрейф main `df871efe62` (+20), truth в форке; гейт 13/13 зелёный (26409/26409)
 
 - `origin/main` ушёл на 20 коммитов от базы `8647328ccf` (11 файлов, +469/−44):
