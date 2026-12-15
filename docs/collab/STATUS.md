@@ -2,6 +2,29 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.66 — 2026-12-15 — дрейф main `6e29001028` (+113), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
+
+- `origin/main` ушёл на 113 коммитов от базы `d884570d2` (52 merge, диапазон
+  98 файлов, +3412/−338). Merge `--no-ff` `3b6bb496b5`, конфликтов нет,
+  behind 0. `.github` побайтно `fork/main` (дифф пуст); пины
+  `craft-live`/`craft-crdt` `83724dbd` и storytold `a7dccb62`, `Cargo.lock`
+  merge не тронул.
+- Гейт `agents` по gate-env (`CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`, `CRAFT_I18N_DIR=i18n-e56d2624`,
+  `CRAFT_FONTS_DIR=craft-fonts`) на merge-голове: lint-шаги (fmt, egui-fork,
+  clippy, layers, panel-commands, test-binaries, script-hosts, scorecard) — ok;
+  nextest **26587/26588** (94 skipped), единственный red —
+  `automation::it mcp_wait` («not enough working memory», среда); изолированно
+  с `RAYON_NUM_THREADS=4` — **11/11** PASS. Остальные шаги отдельно на той же
+  голове: panic_hunt **8/8** (2 skipped), doctest, wasm (23 крейта + io heif),
+  i18n — зелёные.
+- Push: `fork/collab/integration` = merge `3b6bb496b5` + этот docs-коммит;
+  `collab/integration-main-candidate` FF = та же голова. Upstream-PR
+  #21782 `1665a2c016`, #16985 `453d2c57b0`, #16984 `732ed0b7d2` — open,
+  MERGEABLE, головы не двигались.
+- Дальше — Next session §1 (re-pin #8139/#8201); дрейф `origin/main` — рутинный
+  пункт.
+
 ## 5.65 — 2026-12-15 — дрейф main `d884570d2` (+63), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
 
 - `origin/main` ушёл на 63 коммита от базы `fa48a11149` (merge #12233,
@@ -1773,17 +1796,18 @@ Truth `collab/integration` несёт инкременты 21–25 и запис
 (`latest`/`versions`/`read`), текст слоя идёт через общий `craft_live::Texts`
 (`TextStore`/`TextEdit`, пин `copoka/craft-libs` `83724dbd`), и этот стор
 постоянный в `SessionCore`/`Room` (третья конкурентная строка сливается).
-`.github` побайтно `fork/main`; drift-merge `5e923d13c2` (`d884570d2`, +63)
-влит (behind 0; до него `b5bbd3adba` (`fa48a11149`), `b8998bb3b8`,
-`0060e77311`, `1a14529c45`, `506e2f4b5e`), storytold-пин `a7dccb62`; PR
-#16984/#16985/#21782 не менялись. Гейт на `agents` идёт с потолком 8
+`.github` побайтно `fork/main`; drift-merge `3b6bb496b5` (`6e29001028`, +113)
+влит (behind 0; до него `5e923d13c2` (`d884570d2`, +63), `b5bbd3adba`
+(`fa48a11149`), `b8998bb3b8`, `0060e77311`, `1a14529c45`, `506e2f4b5e`),
+storytold-пин `a7dccb62`; PR #16984/#16985/#21782 не менялись. Гейт на `agents` идёт с потолком 8
 тестовых процессов (`NEXTEST_TEST_THREADS=8`, 5.53) — не убирать без
 отдельного замера.
 
 1. Re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 — отдельный срез;
    сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold.
 2. Дрейф `origin/main` — рутинный пункт: merge, `.github` не менять, гейт,
-   push ключом форка; 2026-12-15 merge `5e923d13c2` (`d884570d2`, +63; merge
+   push ключом форка; 2026-12-15 merge `3b6bb496b5` (`6e29001028`, +113),
+   `5e923d13c2` (`d884570d2`, +63; merge
    #12233…#12986), до него `b5bbd3adba` (`fa48a11149`, включая `6fc2a887a`
    +101, +115), `b8998bb3b8` (`df39d9971`), `0060e77311` (`df871efe62`),
    `1a14529c45` (`8647328ccf`), `506e2f4b5e` (`3dfa69e088`).
