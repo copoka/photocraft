@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.68 — 2026-12-17 — дрейф main `0aca7721c9` (+17), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
+
+- `origin/main` ушёл на 17 коммитов от базы `1141140611` (91 файл, +4468/−238:
+  filter layers, Content-Aware Fill, smart objects, type preview). Merge `--no-ff`
+  `7d1dca13b9`, behind 0. Конфликт один — `docs/scorecard.md`: взято
+  `706 of 708 menu items live` из main и `29 of 29 crates` из truth (в workspace
+  после merge 29 корней, пропусков нет). `.github` побайтно `fork/main` (дифф
+  пуст); пины `craft-live`/`craft-crdt` `83724dbd` и storytold `639396c9` не
+  тронуты.
+- PR #16985 (`collab/adapter`, `f056cc967e`), #16984 (`collab/docs`,
+  `732ed0b7d2`), #21782 (`chore/app-agents`, `1665a2c016`) — open, MERGEABLE;
+  `merge-tree` против `0aca7721c9` чистый у всех трёх, вливать `origin/main` в
+  `collab/adapter` не потребовалось.
+- Гейт `agents` по gate-env (`umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_I18N_DIR=i18n-e56d2624`, `CRAFT_FONTS_DIR=craft-fonts`) на
+  `7d1dca13b9`: lint-шаги (fmt, egui-fork, clippy, layers, panel-commands,
+  test-binaries, script-hosts, scorecard) — ok; nextest **29026/29027**
+  (94 skipped), единственный red — `automation::it mcp_wait`
+  («not enough working memory», среда); изолированно с `RAYON_NUM_THREADS=4` —
+  **11/11** PASS. Остальные шаги отдельно на той же голове: panic_hunt **8/8**
+  (2 skipped), doctest, wasm, i18n — passed.
+- Push: `fork/collab/integration` и FF `collab/integration-main-candidate` =
+  merge `7d1dca13b9` + этот docs-коммит. Дальше — Next session.
+
 ## 5.67 — 2026-12-17 — дрейф main `1141140611` (+2687), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
 
 - `origin/main` ушёл на 2687 коммитов от базы `6e29001028` (1283 файла,
