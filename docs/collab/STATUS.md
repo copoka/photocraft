@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.67 — 2026-12-17 — дрейф main `1141140611` (+2687), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
+
+- `origin/main` ушёл на 2687 коммитов от базы `6e29001028` (1283 файла,
+  +113929/−5136). Merge `--no-ff` `f5ed7fb38c`, behind 0. Конфликты:
+  `.github` (4 файла) — взято побайтно `fork/main` (дифф пуст); `Cargo.toml`
+  — форк-пин `craft-live`/`craft-crdt` `83724dbd` сохранён, storytold-пин
+  `639396c9` из main, workspace-блок `rustls` перенесён; `history.rs` —
+  наблюдатели правок перенесены в `undo_step`/`redo_step`/`rollback_step`;
+  `status_bar.rs` — сегмент live-сессии вместе с `file_size`/zoom; `scorecard.md`
+  регенерирован (+ `craft-web-host` в `Cargo.lock` на `639396c9`).
+- PR #16985 (`collab/adapter`): merge `origin/main` `f056cc967e`, `.github`
+  побайтно `fork/main`, конфликт `history.rs` снят, запушен в форк —
+  MERGEABLE. #16984 `732ed0b7d2`, #21782 `1665a2c016` — open, MERGEABLE.
+- Гейт `agents` по gate-env (`CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`, `CRAFT_I18N_DIR=i18n-e56d2624`,
+  `CRAFT_FONTS_DIR=craft-fonts`) на merge-голове: lint-шаги (fmt, egui-fork,
+  clippy, layers, panel-commands, test-binaries, script-hosts, scorecard) — ok;
+  nextest **28949/28950** (94 skipped), единственный red —
+  `automation::it mcp_wait` («not enough working memory», среда); изолированно
+  с `RAYON_NUM_THREADS=4` — **11/11** PASS. Остальные шаги отдельно на той же
+  голове: panic_hunt **8/8** (2 skipped), doctest, wasm (23 крейта + io heif),
+  i18n — зелёные.
+- Push: `fork/collab/integration` = merge `f5ed7fb38c` + этот docs-коммит;
+  `collab/integration-main-candidate` FF = та же голова. Дальше — Next session.
+
 ## 5.66 — 2026-12-15 — дрейф main `6e29001028` (+113), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
 
 - `origin/main` ушёл на 113 коммитов от базы `d884570d2` (52 merge, диапазон
