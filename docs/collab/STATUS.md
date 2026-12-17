@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.69 — 2026-12-17 — дрейф main `37e15b59e2` (+20), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
+
+- `origin/main` ушёл на 20 коммитов от базы `0aca7721c9` (15 файлов, +807/−95:
+  Layers missing-font badge, Type-tool layout revision, ci-select-pr-legs).
+  Merge `--no-ff` `a15cd74cca`, behind 0. Конфликт один —
+  `.github/workflows/ci.yml`: взято побайтно `fork/main` (дифф пуст). Пины
+  `craft-live`/`craft-crdt` `83724dbd` и storytold `639396c9` не тронуты,
+  `Cargo.lock` merge не менял, `cargo metadata --locked` — ok.
+- PR #16985 (`collab/adapter`): merge `origin/main` `--no-ff` `5173eecf01`
+  (до merge был на 37 позади), `.github` побайтно `fork/main`, конфликт
+  только `ci.yml`, запушен в форк — MERGEABLE. #16984 (`collab/docs`,
+  `732ed0b7d2`) и #21782 (`chore/app-agents`, `1665a2c016`) — open,
+  MERGEABLE; `merge-tree` против `37e15b59e2` чистый у всех трёх.
+- Гейт `agents` по gate-env (`umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_I18N_DIR=i18n-e56d2624`, `CRAFT_FONTS_DIR=craft-fonts`) на
+  `a15cd74cca`: lint-шаги (fmt, egui-fork, clippy, layers, panel-commands,
+  test-binaries, script-hosts, scorecard) — ok; nextest **29033/29034**
+  (94 skipped), единственный red — `automation::it mcp_wait` («not enough
+  working memory», среда); изолированно с `RAYON_NUM_THREADS=4` —
+  **11/11** PASS. Отдельно на той же голове: panic_hunt **8/8** (2 skipped),
+  doctest, wasm, i18n — passed.
+- Push: `fork/collab/integration` и FF `collab/integration-main-candidate` =
+  merge `a15cd74cca` + этот docs-коммит; `fork/collab/adapter` =
+  `5173eecf01`.
+
 ## 5.68 — 2026-12-17 — дрейф main `0aca7721c9` (+17), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
 
 - `origin/main` ушёл на 17 коммитов от базы `1141140611` (91 файл, +4468/−238:
