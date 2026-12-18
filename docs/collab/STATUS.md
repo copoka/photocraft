@@ -2,6 +2,31 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.77 — 2026-12-18 — дрейф main `bc15a8f04` (+4 после `98015d4d96`), truth в форке; гейт: 12/13 зелёные, 1 средовой red `mcp_wait`
+
+- Дрейф `origin/main` `bc15a8f04` (+4 после `98015d4d96`, 2 файла +38/−18:
+  eyedropper-тесты `crates/ui-egui`) сведён merge-коммитом `--no-ff`
+  `e94bc9384d` в `collab/integration`; конфликтов нет, `.github` побайтно
+  `fork/main`, `Cargo.toml`/`Cargo.lock` merge не затронул, пины
+  `craft-live`/`craft-crdt` `copoka/craft-libs@83724dbd` и storytold `639396c9`
+  не тронуты.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`) на merge-голове:
+  lint 8/8 ok (`fmt`, `egui-fork`, `clippy`, `layers`, `panel-commands`,
+  `test-binaries`, `script-hosts`, `scorecard`); nextest **29341/29342**
+  (94 skipped) — упал только `photocraft-automation::it mcp_wait::
+  a_waited_command_reports_progress_serves_other_calls_and_cancels_cleanly`
+  с `not enough working memory for this operation` (средовой `mcp_wait`,
+  `RAYON_NUM_THREADS=4` изолированно **11/11 passed**); шаги после `test`
+  прогнаны отдельно: `panic_hunt` 8/8 (2 skipped), `doctest`, `wasm`, `i18n`
+  — passed.
+- Push в форк `copoka/photocraft`: `collab/integration` = merge `e94bc9384d` +
+  этот docs-коммит, `collab/integration-main-candidate` FF на ту же голову;
+  #16984 (`732ed0b7d2`), #16985 (`5425b1d7df`), #21782 (`1665a2c016`) —
+  open, MERGEABLE, головы не двигались.
+
 ## 5.76 — 2026-12-18 — дрейф main `98015d4d96` (+65 после `62a44dca9`), truth и `collab/adapter` в форке; гейт 13/13 зелёный
 
 - Дрейф `origin/main` `98015d4d96` (+65 после `62a44dca9`, 54 файла
