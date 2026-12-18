@@ -2,6 +2,35 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.78 — 2026-12-18 — дрейф main `4daff3599` (+811 после `bc15a8f04`), truth в форке; гейт: lint 8/8, nextest 29747/29750 (3 upstream red `effects_multi`), прочие шаги passed
+
+- Дрейф `origin/main` `4daff3599` (+811 после `bc15a8f04`, 431 файл +20144/−1775:
+  интеграционные батчи 1712xx, #25487, #25922; обновление пинов storytold/craft-libs
+  `639396c9` → `78a6d780` и storytold/egui `2bb73d8a` → `2d57eb58`) сведён
+  merge-коммитом `--no-ff` `325f350b16` в `collab/integration`; `.github` побайтно
+  `fork/main`, пин `craft-live`/`craft-crdt` `copoka/craft-libs@83724dbd` не тронут,
+  форк-строки `rustls`/collab сохранены.
+- Конфликты сняты: `Cargo.toml` (апстрим-рев bump + форк `craft-live`/`craft-crdt`
+  и `rustls`), `Cargo.lock` (район `photocraft-io`: `rayon` апстрима + `rustls`/`serde`
+  форка; заодно `craft fetch` на `agents` обновил один устаревший `craft-web-host`
+  до `78a6d780`, `cargo fetch --locked` ok), `apps/photocraft-web/src/web.rs` (lane
+  host/collab + апстрим `type_clipboard`/`pasted`/`dropped`).
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`, `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`)
+  на merge-голове: lint 8/8 ok (`fmt`, `egui-fork`, `clippy`, `layers`, `panel-commands`,
+  `test-binaries`, `script-hosts`, `scorecard`); nextest **29747/29750** (94 skipped) —
+  3 red в `photocraft-io::it effects_multi` (lrFX: `a_cleared_style_does_not_come_back…`,
+  `a_legacy_effects_block_beside_an_undecodable_lfx2…`, `an_undecodable_legacy_effects_block…`),
+  все три воспроизведены изолированно на чистом `origin/main` `4daff35995` (777 filtered,
+  `align_layer_block` дополняет 6-байтный raw lrFX нулями до 8), это upstream red базы дрейфа, не
+  конфликт merge; шаги после `test` отдельно: `panic_hunt` 8/8 (2 skipped), `doctest`,
+  `wasm`, `i18n` — passed.
+- Push в форк `copoka/photocraft`: `collab/integration` = merge `325f350b16` + этот
+  docs-коммит, `collab/integration-main-candidate` FF на ту же голову; #16984
+  (`732ed0b7d2`), #16985 (`5425b1d7df`), #21782 (`1665a2c016`) — open, MERGEABLE,
+  merge-tree против `origin/main` rc=0, головы не двигались.
+
 ## 5.77 — 2026-12-18 — дрейф main `bc15a8f04` (+4 после `98015d4d96`), truth в форке; гейт: 12/13 зелёные, 1 средовой red `mcp_wait`
 
 - Дрейф `origin/main` `bc15a8f04` (+4 после `98015d4d96`, 2 файла +38/−18:
