@@ -16,6 +16,7 @@ use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerId};
 use photocraft_geom::{Rect, Size};
 use photocraft_io::collab_cabinet::CabinetKey;
+use photocraft_io::collab_codec::FormatCodec;
 
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
@@ -264,4 +265,48 @@ fn an_idle_peer_outlives_the_head_timeout() {
     std::thread::sleep(Duration::from_millis(800));
     alice.submit("paint.stroke", stroke(&alice.doc, layer, 10, 10, RED)).expect("an idle peer still writes");
     assert_eq!(relay.head(), 1, "the listener did not cut the session at the head timeout");
+}
+
+/// The cabinet listener installs the production document codec by default: a structural step
+/// travels over the real socket, and a peer joining without a version receives the relay's
+/// document with the layer in it.
+#[test]
+fn the_listener_carries_structure_and_a_join_from_the_document() {
+    let relay = MockRelay::new(base());
+    let server = host(&relay, Limits::default());
+    let starting = relay.document().expect("the relay holds a document");
+
+    let alice_url = server.url("alice", Role::Owner, unix_now(), TTL).expect("the cabinet signs an owner");
+    let alice_socket = TcpWebSocket::connect(&alice_url).expect("the door upgrades a signed connection");
+    let mut alice = DocSession::join_from(
+        starting,
+        "alice",
+        Actor(1),
+        Role::Owner,
+        200,
+        Box::new(WireSession::with_codec(Box::new(alice_socket), Box::new(FormatCodec))),
+        0,
+    )
+    .expect("alice joins over the wire");
+
+    let id = alice.next_layer_id().expect("alice mints in her slice");
+    let mut fresh = Layer::raster("Fresh", alice.doc.pixel_format());
+    fresh.id = id;
+    let mut after = alice.doc.clone();
+    after.insert_above(None, fresh);
+    let change = diff(&alice.doc, &after).expect("the creation reads");
+    assert_eq!(change.structure.len(), 1);
+    alice.submit("layer.new", change).expect("the listener carries the structural step");
+    assert_eq!(relay.head(), 1);
+
+    let cara_url = server.url("cara", Role::Viewer, unix_now(), TTL).expect("the cabinet signs a viewer");
+    let cara_socket = TcpWebSocket::connect(&cara_url).expect("the door upgrades a signed connection");
+    let cara = DocSession::attach("cara", Actor(3), Role::Viewer, 50, Box::new(WireSession::with_codec(Box::new(cara_socket), Box::new(FormatCodec))))
+        .expect("cara joins from the relay's document");
+    assert_eq!(cara.version(), 1);
+    assert!(cara.doc.layer(id).is_some(), "the created layer survives the document image");
+    assert!(same(&cara.doc, &relay.document().expect("the relay holds a document")));
+
+    drop(alice);
+    drop(cara);
 }

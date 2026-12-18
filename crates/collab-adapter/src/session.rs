@@ -259,10 +259,12 @@ impl DocSession {
     /// Join from a document the replica already holds, replaying only the tail after `since`.
     ///
     /// This is the WebSocket client's path: both browsers open the same file, the relay assigned
-    /// that file version `since` (zero for a fresh room), and the join carries no document — only
-    /// the operations after the version and the peers. A relay that answers with a document or
-    /// with [`RefusalCode::Resync`] is refused: this transport has no document codec yet, and
-    /// silently rebuilding from a partial tail would lose pixels.
+    /// that file version `since` (zero for a fresh room), and the join carries the operations
+    /// after the version and the peers. A relay whose journal was compacted past `since` answers
+    /// [`RefusalCode::Resync`]; the caller then joins from the relay's document without `since`
+    /// ([`Self::attach`] or [`Self::reconnect`]). A transport whose codec carries documents may
+    /// also answer with the document directly; it is adopted as the authoritative state instead
+    /// of being refused.
     ///
     /// `doc` must be the relay's document as of `since`. A replicated document that has diverged
     /// from that point cannot be detected here; the cabinet server opens the same `.pcraft` both
@@ -277,13 +279,16 @@ impl DocSession {
         since: u64,
     ) -> Result<DocSession, Refusal> {
         let join = transport.join(role, Some(since))?;
-        if join.document.is_some() {
-            return Err(Refusal::new(RefusalCode::Resync, "the relay answered an incremental join with a document; this transport carries no document codec"));
-        }
         let mut session = DocSession { doc, core: SessionCore::new(peer.to_owned(), actor, join.role, join.replica, since, undo_steps), transport };
-        session.core.seed_texts(&session.doc);
-        session.core.apply(&mut session.doc, &join.replay, false)?;
-        session.core.ensure_current(join.version)?;
+        if join.document.is_some() {
+            // The relay answered with its document (a compacted journal or an authoritative
+            // resync): adopt it instead of applying a partial tail over diverged pixels.
+            session.core.rebuild(&mut session.doc, &join)?;
+        } else {
+            session.core.seed_texts(&session.doc);
+            session.core.apply(&mut session.doc, &join.replay, false)?;
+            session.core.ensure_current(join.version)?;
+        }
         session.presence_updates()?;
         Ok(session)
     }
@@ -399,11 +404,20 @@ impl DocSession {
     }
 
     /// Rejoin through a new transport, replaying only what this replica missed.
+    ///
+    /// When the journal cannot serve the point this replica applied, `join` answers
+    /// [`RefusalCode::Resync`] and the replica joins again **without `since`**: the relay answers
+    /// with its document, the codec decodes it and the replica rebuilds from that image (the same
+    /// path as a compaction resync).
     pub fn reconnect(&mut self, mut transport: Box<dyn Session>) -> Result<(), Refusal> {
         match transport.join(self.role(), Some(self.version())) {
             Ok(join) => {
-                self.core.apply(&mut self.doc, &join.replay, true)?;
-                self.core.ensure_current(join.version)?;
+                if join.document.is_some() {
+                    self.core.rebuild(&mut self.doc, &join)?;
+                } else {
+                    self.core.apply(&mut self.doc, &join.replay, true)?;
+                    self.core.ensure_current(join.version)?;
+                }
                 self.transport = transport;
                 self.presence_updates()?;
                 Ok(())

@@ -18,6 +18,8 @@
 //! out of it. The name carrier is enough for the structural payloads v1 defines; a production
 //! sidecar can replace it without changing the adapter's contract.
 
+use std::sync::Arc;
+
 use photocraft_collab_adapter::{DocumentCodec, ElementId, ReplicaId, StructuralDelta, TextEdit, TextOp};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
@@ -30,6 +32,16 @@ const DOC_IDS_PREFIX: &str = "__pc_codec_doc__";
 /// The host's `.pcraft` codec: documents and structural steps for a live session.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FormatCodec;
+
+/// The one production document-codec factory every endpoint installs on the wire.
+///
+/// The cabinet listener, the host example and the browser lane all use the same `.pcraft`
+/// encoder; a connection takes its own instance because the codec is called once per payload.
+/// Without it the envelope refuses a structural step and a join from a compacted journal with
+/// `Unsupported`; with it both travel on the wire like the tile frame does.
+pub fn codec_factory() -> Arc<dyn Fn() -> Box<dyn DocumentCodec> + Send + Sync> {
+    Arc::new(|| Box::new(FormatCodec))
+}
 
 impl FormatCodec {
     fn save(&self, doc: &Document) -> Result<Vec<u8>, String> {

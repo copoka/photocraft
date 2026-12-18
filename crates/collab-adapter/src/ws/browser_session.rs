@@ -18,8 +18,10 @@
 //!   sequenced the undo (see [`crate::ws::browser`] on the two close cases).
 //! * An incremental join is the fast path. A relay that answers with its document is adopted when
 //!   a [`DocumentCodec`] is installed ([`BrowserSession::with_codec`]); without one the answer
-//!   is refused and the app reopens the file, the same boundary the wire states. A
-//!   [`RefusalCode::Resync`](crate::seam::RefusalCode::Resync) still asks the caller to rebuild.
+//!   is refused and the app reopens the file, the same boundary the wire states. A compacted
+//!   journal answers [`RefusalCode::Resync`](crate::seam::RefusalCode::Resync), so a join with a
+//!   document codec retries **without `since`** and adopts the relay's document; a broken image is
+//!   still refused instead of applied.
 //!
 //! The driver is not `Session`: a synchronous trait method has to answer with a document change
 //! in hand, and there is no thread to wait on in wasm32. Instead every call that would block in
@@ -88,6 +90,9 @@ pub struct BrowserSession {
     handed: bool,
     /// A join or a resync could not be served; the caller must rebuild from the file.
     needs_reload: bool,
+    /// The join was answered `Resync` and a second join without `since` is in flight, so a relay
+    /// that still refuses it is not retried forever.
+    retrying_from_document: bool,
 }
 
 impl BrowserSession {
@@ -114,6 +119,7 @@ impl BrowserSession {
             flight: Flight::Joining { record: false },
             handed: false,
             needs_reload: false,
+            retrying_from_document: false,
         };
         session.core.seed_texts(&session.doc);
         session.client.send(Request::Join { role, since: Some(since) })?;
@@ -316,6 +322,7 @@ impl BrowserSession {
             return Err(Refusal::new(RefusalCode::Resync, "this replica cannot be served its tail; rebuild it from the file"));
         }
         self.client.reopen(socket)?;
+        self.retrying_from_document = false;
         let id = self.client.send(Request::Join { role: self.role(), since: Some(self.version()) })?;
         self.handed = false;
         self.flight = Flight::Joining { record: true };
@@ -332,6 +339,27 @@ impl BrowserSession {
             Ok(Some(answer)) => answer,
             Ok(None) => return Ok(None),
             Err(refusal) => {
+                // A compacted journal cannot serve the version the replica asked for. With a
+                // document codec the replica joins again without `since`: the relay answers with
+                // its document, which the `Joined` arm adopts at `version`. The retry happens
+                // once; a second refusal is reported as it is.
+                if refusal.code == RefusalCode::Resync
+                    && matches!(self.flight, Flight::Joining { .. })
+                    && self.codec.carries_documents()
+                    && !self.retrying_from_document
+                {
+                    self.retrying_from_document = true;
+                    return match self.client.send(Request::Join { role: self.role(), since: None }) {
+                        Ok(_) => {
+                            self.handed = false;
+                            Ok(None)
+                        }
+                        Err(error) => {
+                            self.abandon(&error);
+                            Err(error)
+                        }
+                    };
+                }
                 self.abandon(&refusal);
                 return Err(refusal);
             }
@@ -345,6 +373,7 @@ impl BrowserSession {
                 // The relay's answer is the role: the cabinet's ticket granted it, and the claim
                 // this replica sent is only a claim.
                 self.core.set_role(role);
+                self.retrying_from_document = false;
                 let mut deliveries = Vec::with_capacity(replay.len());
                 for delivery in replay {
                     deliveries.push(delivery.into_delivery_with(&mut *self.codec).map_err(wire_refusal)?);

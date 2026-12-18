@@ -8,8 +8,8 @@
 //! process counter, so the image carries the ids and the codec restores them after the load.
 
 use photocraft_collab_adapter::{
-    Actor, DocSession, Edit, LayerIdIssuer, Loopback, MockRelay, RefusalCode, RelayService, Role, StructuralDelta, WireChanges, WireEdit, WireSession, apply,
-    diff,
+    Actor, DocSession, DocumentCodec, Edit, LayerIdIssuer, Loopback, MockRelay, RefusalCode, RelayService, Role, StructuralDelta, WireChanges, WireEdit,
+    WireSession, apply, diff,
 };
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, TextLayer};
@@ -201,4 +201,93 @@ fn the_edit_envelope_carries_a_structural_step() {
     let decoded = wire.into_edit_with(&mut FormatCodec).expect("the envelope decodes");
     assert_eq!(decoded.changes.structure, edit.changes.structure);
     assert!(matches!(WireEdit::from_edit(&edit), Err(photocraft_collab_adapter::WireError::Unsupported(_))));
+}
+
+/// The production codec installed by `codec_factory` carries a structural step through the wire
+/// JSON, and a truncated image or a broken structural payload is refused with an error instead of
+/// being applied.
+#[test]
+fn the_production_codec_carries_structure_and_refuses_broken_payloads() {
+    let doc = base();
+    let mut issuer = LayerIdIssuer::for_replica(1);
+    let mut fresh = Layer::raster("Fresh", doc.pixel_format());
+    fresh.id = issuer.allocate().expect("the slice has room");
+    let mut after = doc.clone();
+    after.insert_above(None, fresh);
+    let change = diff(&doc, &after).expect("the creation reads");
+    assert_eq!(change.structure.len(), 1);
+
+    let mut codec = FormatCodec;
+    let wire = WireChanges::from_change_set_with(&change, &mut codec).expect("the codec carries the step");
+    let bytes = photocraft_collab_adapter::wire::encode(&wire).expect("the envelope encodes");
+    let decoded: WireChanges = photocraft_collab_adapter::wire::decode(&bytes).expect("the envelope decodes");
+    assert_eq!(decoded.structure.len(), 1, "the structural payload is on the wire");
+    let rebuilt = decoded.into_change_set_with(&mut codec).expect("the codec rebuilds the step");
+    assert_eq!(rebuilt.structure, change.structure);
+
+    // A document image that is empty, garbage or truncated is refused, not applied.
+    assert!(codec.decode_document(&[]).is_err());
+    assert!(codec.decode_document(b"not a pcraft image").is_err());
+    let image = codec.encode_document(&doc).expect("the document encodes");
+    assert!(codec.decode_document(&image[..image.len() / 2]).is_err(), "a truncated image does not decode");
+
+    // A structural payload whose bytes were damaged is refused at the envelope too.
+    let mut broken = wire.clone();
+    broken.structure[0] = photocraft_collab_adapter::wire::b64_encode(&image[..image.len() / 2]);
+    let refused = broken.into_change_set_with(&mut codec).expect_err("a broken structural image is refused");
+    assert!(matches!(refused, photocraft_collab_adapter::WireError::Codec(_)), "the refusal names the codec: {refused:?}");
+}
+
+/// A peer behind a compacted journal cannot replay the tail; it joins again without `since`, the
+/// relay answers with its `.pcraft` document, the codec decodes it and the replica converges on
+/// the layer the other peer created structurally.
+#[test]
+fn a_peer_rejoins_a_compacted_room_from_the_document_without_since() {
+    let doc = base();
+    let relay = MockRelay::new(doc.clone());
+    let (client_a, server_a) = Loopback::pair();
+    let thread_a = RelayService::with_codec(relay.clone(), "alice", Box::new(FormatCodec)).spawn(Box::new(server_a));
+    let mut alice = DocSession::join_from(
+        doc.clone(),
+        "alice",
+        Actor(1),
+        Role::Owner,
+        200,
+        Box::new(WireSession::with_codec(Box::new(client_a), Box::new(FormatCodec))),
+        0,
+    )
+    .expect("alice joins");
+    let (client_b, server_b) = Loopback::pair();
+    let thread_b = RelayService::with_codec(relay.clone(), "bob", Box::new(FormatCodec)).spawn(Box::new(server_b));
+    let mut bob =
+        DocSession::join_from(doc, "bob", Actor(2), Role::Editor, 200, Box::new(WireSession::with_codec(Box::new(client_b), Box::new(FormatCodec))), 0)
+            .expect("bob joins");
+
+    let id = alice.next_layer_id().expect("alice mints in her slice");
+    let mut fresh = Layer::raster("Fresh", alice.doc.pixel_format());
+    fresh.id = id;
+    let mut after = alice.doc.clone();
+    after.insert_above(None, fresh);
+    paint(&mut after, id, 10, 10, [1.0, 0.0, 0.0, 1.0]);
+    let change = diff(&alice.doc, &after).expect("the creation reads");
+    assert_eq!(change.structure.len(), 1);
+    alice.submit("layer.new", change).expect("the structural step is sequenced");
+    assert_eq!(relay.head(), 1);
+
+    relay.compact(1);
+    let (client_b2, server_b2) = Loopback::pair();
+    let thread_b2 = RelayService::with_codec(relay.clone(), "bob", Box::new(FormatCodec)).spawn(Box::new(server_b2));
+    bob.reconnect(Box::new(WireSession::with_codec(Box::new(client_b2), Box::new(FormatCodec)))).expect("the rejoin without since adopts the relay's document");
+
+    assert_eq!(bob.version(), 1);
+    assert!(bob.doc.layer(id).is_some(), "the structurally created layer survives the document image");
+    let surface = bob.doc.layer(id).and_then(|layer| layer.surface()).expect("a raster layer");
+    assert_eq!(surface.rgba(10, 10), [1.0, 0.0, 0.0, 1.0]);
+    assert!(diff(&bob.doc, &relay.document().expect("the relay holds a document")).expect("both documents read").is_empty());
+
+    drop(alice);
+    drop(bob);
+    thread_a.join().expect("alice's service stops");
+    thread_b.join().expect("bob's old service stops");
+    thread_b2.join().expect("bob's new service stops");
 }

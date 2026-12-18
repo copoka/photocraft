@@ -50,6 +50,29 @@ impl MemoryCodec {
     }
 }
 
+/// A codec whose document decode always fails: the image reached the joining peer broken.
+struct BrokenDocumentCodec {
+    inner: MemoryCodec,
+}
+
+impl DocumentCodec for BrokenDocumentCodec {
+    fn encode_document(&mut self, doc: &Document) -> Result<Vec<u8>, String> {
+        self.inner.encode_document(doc)
+    }
+
+    fn decode_document(&mut self, _bytes: &[u8]) -> Result<Document, String> {
+        Err("the document image is corrupt".to_owned())
+    }
+
+    fn encode_structure(&mut self, delta: &StructuralDelta) -> Result<Vec<u8>, String> {
+        self.inner.encode_structure(delta)
+    }
+
+    fn decode_structure(&mut self, bytes: &[u8]) -> Result<StructuralDelta, String> {
+        self.inner.decode_structure(bytes)
+    }
+}
+
 impl DocumentCodec for MemoryCodec {
     fn encode_document(&mut self, doc: &Document) -> Result<Vec<u8>, String> {
         Ok(self.put(Slot::Doc(Box::new(doc.clone()))))
@@ -388,4 +411,103 @@ fn the_server_commit_is_refused_without_a_sink() {
     assert_eq!(refusal.code, RefusalCode::Unsupported);
     assert!(!alice.needs_reload(), "a refused server commit keeps the file open");
     assert!(alice.is_idle());
+}
+
+/// The wire JSON carries a structural step in `WireChanges::structure` and the codec rebuilds it
+/// to the same delta; the decoded change applies to a replica and reproduces the author's stack.
+#[test]
+fn wire_changes_carry_a_structural_step_through_json() {
+    let doc = document();
+    let mut after = doc.clone();
+    after.insert_above(None, fresh_layer(&doc));
+    let change = diff(&doc, &after).expect("the creation reads");
+    let mut codec = MemoryCodec::new();
+    let wire = WireChanges::from_change_set_with(&change, &mut codec).expect("the codec carries the step");
+    let bytes = photocraft_collab_adapter::wire::encode(&wire).expect("the envelope carries the structure field");
+    let decoded: WireChanges = photocraft_collab_adapter::wire::decode(&bytes).expect("the envelope decodes");
+    assert_eq!(decoded.structure.len(), 1, "the structural payload is on the wire");
+    let rebuilt = decoded.into_change_set_with(&mut codec).expect("the codec rebuilds the step");
+    assert_eq!(rebuilt.structure, change.structure);
+    let mut replica = doc;
+    apply(&mut replica, &rebuilt).expect("the decoded step applies");
+    assert!(diff(&replica, &after).expect("both documents read").is_empty());
+}
+
+/// A join image the codec refuses is never adopted: the wire returns `Unsupported` and the
+/// replica has not changed.
+#[test]
+fn a_broken_document_image_is_refused_at_the_join() {
+    let relay = MockRelay::new(document());
+    let codec = MemoryCodec::new();
+    let (client, server) = Loopback::pair();
+    let thread = RelayService::with_codec(relay, "alice", Box::new(codec.clone())).spawn(Box::new(server));
+    let mut session = WireSession::with_codec(Box::new(client), Box::new(BrokenDocumentCodec { inner: codec }));
+    let refusal = session.join(Role::Owner, None).expect_err("a broken image is refused");
+    assert_eq!(refusal.code, RefusalCode::Unsupported);
+    assert!(refusal.detail.contains("corrupt"), "the codec's reason reaches the refusal: {}", refusal.detail);
+    drop(session);
+    thread.join().expect("the service stops");
+}
+
+/// A browser replica behind the compaction point retries the join without `since` and adopts the
+/// relay's document through its codec, keeping the document and the version it names.
+#[test]
+fn a_browser_replica_rejoins_a_compacted_room_without_since() {
+    let starting = document();
+    let relay = MockRelay::new(starting.clone());
+    let codec = MemoryCodec::new();
+    let (mut alice, mut service_a) = browser_peer(&relay, "alice", Role::Owner, Some(codec.clone()));
+    pump(&mut alice, &mut service_a).expect("alice joins");
+    let (mut bob, mut service_b) = browser_peer(&relay, "bob", Role::Editor, Some(codec.clone()));
+    pump(&mut bob, &mut service_b).expect("bob joins");
+    let layer = starting.layers[0].id;
+
+    let mut after = alice.doc.clone();
+    paint(&mut after, layer, 10, 10, [1.0, 0.0, 0.0, 1.0]);
+    alice.submit("paint.stroke", diff(&alice.doc, &after).expect("the stroke reads")).expect("alice's stroke queues");
+    pump(&mut alice, &mut service_a).expect("alice's stroke lands");
+    assert_eq!(relay.head(), 1);
+    relay.compact(1);
+
+    // Bob is at version 0, behind the compaction point: an incremental join cannot be served, so
+    // the session joins again without `since` and adopts the document at version 1.
+    drop(service_b);
+    let mut socket = BrowserSocket::new();
+    socket.on_open();
+    bob.reopen(socket).expect("the rejoin queues");
+    let mut service_b = RelayService::with_codec(relay.clone(), "bob", Box::new(codec));
+    let events = pump(&mut bob, &mut service_b).expect("the rejoin adopts the document");
+    assert!(events.iter().any(|event| matches!(event, BrowserEvent::Joined { version: 1, .. })));
+    assert_eq!(bob.version(), 1);
+    assert!(diff(&bob.doc, &relay.document().expect("the relay holds a document")).expect("both read").is_empty());
+    assert_eq!(bob.doc.layer(layer).and_then(|layer| layer.surface()).map(|surface| surface.rgba(10, 10)), Some([1.0, 0.0, 0.0, 1.0]));
+    drop(alice);
+    drop(bob);
+}
+
+/// A broken join image is refused by the browser frame loop and the replica says it needs a
+/// reload instead of keeping half a document.
+#[test]
+fn a_browser_replica_marks_a_broken_join_document_for_reload() {
+    let starting = document();
+    let relay = MockRelay::new(starting.clone());
+    let layer = starting.layers[0].id;
+    let mut alice = relay.connect("alice");
+    alice.join(Role::Owner, Some(0)).expect("alice joins");
+    let mut after = starting.clone();
+    paint(&mut after, layer, 10, 10, [1.0, 0.0, 0.0, 1.0]);
+    alice.submit(Edit::new("paint.stroke", diff(&starting, &after).expect("the stroke reads")), 0).expect("alice paints");
+    relay.compact(1);
+
+    let codec = MemoryCodec::new();
+    let mut socket = BrowserSocket::new();
+    socket.on_open();
+    let mut session = BrowserSession::join_from(starting.clone(), "bob", Actor(2), Role::Viewer, 200, socket, 0)
+        .expect("the join queues")
+        .with_codec(Box::new(BrokenDocumentCodec { inner: codec.clone() }));
+    let mut service = RelayService::with_codec(relay.clone(), "bob", Box::new(codec));
+    let refusal = pump(&mut session, &mut service).expect_err("the broken image is refused");
+    assert_eq!(refusal.code, RefusalCode::Unsupported);
+    assert!(session.needs_reload(), "the app reopens the file instead of keeping a partial state");
+    drop(alice);
 }

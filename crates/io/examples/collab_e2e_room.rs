@@ -19,13 +19,12 @@
 //! page; its ids are small, so `.pcraft` keeps them and both replicas address the same layers.
 
 use std::io::{BufRead, Write};
-use std::sync::Arc;
 
-use photocraft_collab_adapter::{DocumentCodec, MockRelay, RelayHost};
+use photocraft_collab_adapter::{MockRelay, RelayHost};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, TextLayer};
 use photocraft_geom::{Affine, Size};
-use photocraft_io::collab_codec::FormatCodec;
+use photocraft_io::collab_codec::codec_factory;
 use serde_json::{Value, json};
 
 fn base() -> Document {
@@ -97,8 +96,7 @@ fn main() {
     }
 
     let relay = MockRelay::new(doc);
-    let codec: Arc<dyn Fn() -> Box<dyn DocumentCodec> + Send + Sync> = Arc::new(|| Box::new(FormatCodec));
-    let host = match RelayHost::bind_with(relay.clone(), &addr, codec) {
+    let host = match RelayHost::bind_with(relay.clone(), &addr, codec_factory()) {
         Ok(host) => host,
         Err(error) => {
             eprintln!("the relay did not bind: {error}");

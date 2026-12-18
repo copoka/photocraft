@@ -42,8 +42,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use photocraft_collab_adapter::wire::{MAX_WIRE_TEXT, WireError};
-use photocraft_collab_adapter::{DocumentCodec, MockRelay, NoCodec, RelayService, Role, TcpWebSocket, Wire};
+use photocraft_collab_adapter::{DocumentCodec, MockRelay, RelayService, Role, TcpWebSocket, Wire};
 use photocraft_io::collab_cabinet::{CabinetKey, IdentityError};
+use photocraft_io::collab_codec::codec_factory;
 
 use crate::door::{self, Route};
 
@@ -145,11 +146,13 @@ pub struct Server {
 impl Server {
     /// Bind `addr` (`"127.0.0.1:0"` for an ephemeral port) and start serving `relay`.
     ///
-    /// The room carries tiles and fields only; [`Self::bind_with`] installs a document codec so
-    /// structural steps and joins from the relay's document travel, exactly as
-    /// [`RelayService::with_codec`] does.
+    /// The cabinet listener carries the production `.pcraft` document codec
+    /// (`photocraft_io::collab_codec::FormatCodec`) by default, so a structural step
+    /// (`WireChanges::structure`) and a join from a compacted journal (`ServerMsg::Joined::document`)
+    /// travel on the envelope of every connection. [`Self::bind_with`] replaces the factory when a
+    /// deployment needs another codec.
     pub fn bind(relay: MockRelay, key: CabinetKey, config: Config, addr: &str) -> Result<Server, ServerError> {
-        Self::bind_with(relay, key, config, addr, Arc::new(|| Box::new(NoCodec)))
+        Self::bind_with(relay, key, config, addr, codec_factory())
     }
 
     /// Bind `addr` and serve `relay`, giving every connection its own codec from `codec`.

@@ -25,6 +25,7 @@ use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer};
 use photocraft_geom::Size;
 use photocraft_io::collab_cabinet::CommitStore;
+use photocraft_io::collab_codec::codec_factory;
 use photocraft_io::collab_commit::{CommitFile, CommitFormat, relay_with_commit};
 
 fn base() -> Document {
@@ -81,7 +82,7 @@ fn main() {
     }
 
     let (relay, file) = relay_with_commit(base(), format);
-    let host = match RelayHost::bind(relay.clone(), &addr) {
+    let host = match RelayHost::bind_with(relay.clone(), &addr, codec_factory()) {
         Ok(host) => host,
         Err(error) => {
             eprintln!("the host did not bind: {error}");
