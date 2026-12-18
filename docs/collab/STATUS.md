@@ -2,6 +2,28 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.73 — 2026-12-18 — дрейф main `6e693f8842` (+36), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
+
+- Дрейф `origin/main` `6e693f8842` (+36 после `4e8c36ad60`, 59 файлов
+  +1463/−214; Type/PSD/path/Image Assets) сведён merge-коммитом `--no-ff`
+  `3ac3388452` в `collab/integration`; `merge-tree --write-tree` rc=0,
+  конфликтов 0. `.github` побайтно `fork/main`, пины `craft-live`/`craft-crdt`
+  `copoka/craft-libs@83724dbd` и storytold `639396c9` не тронуты, `Cargo.lock`
+  без изменений (`--locked` в гейте).
+- Гейт на `agents` (gate-env: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): lint 8/8 ok (`fmt`, `egui-fork`,
+  `clippy`, `layers`, `panel-commands`, `test-binaries`, `script-hosts`,
+  `scorecard`); nextest 29231/29232 — единственный red известный средовой
+  `automation::it mcp_wait::a_waited_command_reports_progress_serves_other_calls_and_cancels_cleanly`
+  (not enough working memory, не merge-блокер); отдельно `panic_hunt`, `doctest`,
+  `wasm`, `i18n` — passed.
+- `collab/integration-main-candidate` FF на ту же голову, обе ветки в форке
+  `copoka/photocraft`; PR #16984 (`732ed0b7d2`), #16985 (`5173eecf01`),
+  #21782 (`1665a2c016`) — OPEN, MERGEABLE.
+- Дальше: re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 (Next
+  session §1); новый дрейф `origin/main` — рутинный пункт.
+
 ## 5.72 — 2026-12-18 — инкремент 26: документный кодекс на всех концах конверта, join из компактного журнала без since
 
 - Код `collab/increment26-codec` (`c08285ad4e`): `photocraft_io::collab_codec::codec_factory()`
