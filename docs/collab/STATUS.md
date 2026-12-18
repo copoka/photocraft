@@ -2,6 +2,35 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.76 — 2026-12-18 — дрейф main `98015d4d96` (+65 после `62a44dca9`), truth и `collab/adapter` в форке; гейт 13/13 зелёный
+
+- Дрейф `origin/main` `98015d4d96` (+65 после `62a44dca9`, 54 файла
+  +1607/−271) сведён merge-коммитом `--no-ff` `6db4483c2b` в
+  `collab/integration`; единственный конфликт — `.github/workflows/ci.yml`,
+  разрешён в пользу `.github` базы форка (дифф против `fork/main` пуст).
+  `Cargo.toml`/`Cargo.lock` merge не затронул; пины `craft-live`/`craft-crdt`
+  `copoka/craft-libs@83724dbd` и storytold `639396c9` не тронуты.
+- `collab/adapter` (#16985): `origin/main` влит merge-коммитом `--no-ff`
+  `5425b1d7df` (было `5173eecf01`), тот же конфликт `.github/workflows/ci.yml`
+  снят тем же правилом (`.github` побайтно `fork/main`), `merge-tree`
+  против `origin/main` rc=0; локальный крейт адаптера и его `Cargo.lock` не
+  менялись.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`) на merge-голове:
+  **все 13 шагов passed** — lint 8/8 (`fmt`, `egui-fork`, `clippy`, `layers`,
+  `panel-commands`, `test-binaries`, `script-hosts`, `scorecard`), nextest
+  **29342/29342** (94 skipped), `panic_hunt` 8/8 (2 skipped), `doctest`,
+  `wasm`, `i18n`; средового `mcp_wait` в этом прогоне нет.
+- Push в форк `copoka/photocraft`: `collab/integration` = merge `6db4483c2b` +
+  этот docs-коммит, `collab/integration-main-candidate` FF на ту же голову,
+  `collab/adapter` = `5425b1d7df`; #16985 вернулся в MERGEABLE,
+  #16984 (`732ed0b7d2`) и #21782 (`1665a2c016`) — MERGEABLE, головы не
+  двигались.
+- Дальше: Next session §1 (re-pin `craft-live`/`craft-crdt` на смерженные
+  #8139/#8201) и рутинный дрейф `origin/main`.
+
 ## 5.75 — 2026-12-18 — дрейф main `62a44dca9` (+95 после `b61fff1bd1`), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
 
 - Дрейф `origin/main` `62a44dca9` (+95 после `b61fff1bd1`, merge #21352/#21321/
