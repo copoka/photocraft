@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.75 — 2026-12-18 — дрейф main `62a44dca9` (+95 после `b61fff1bd1`), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
+
+- Дрейф `origin/main` `62a44dca9` (+95 после `b61fff1bd1`, merge #21352/#21321/
+  #18381; 107 файлов +2525/−364: PSD Unicode names, MacRoman image resources,
+  Lab 16-bit picker, multichannel selection, smart-object/spot-healing/vector
+  тесты) сведён merge-коммитом `--no-ff` `2e54604720` в `collab/integration`;
+  `merge-tree --write-tree` rc=0, конфликтов 0 (авто-мерж `Cargo.lock` —
+  upstream убрал `encoding_rs` из `crates/io/Cargo.toml`).
+- `.github` побайтно `fork/main`, пины `craft-live`/`craft-crdt` —
+  `copoka/craft-libs@83724dbd`, storytold-пины `639396c9`, `Cargo.toml` не
+  тронут, `Cargo.lock` — только авто-мерж upstream (`--locked` в гейте).
+- Гейт на `agents` (gate-env: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): lint 8/8 ok (`fmt`, `egui-fork`,
+  `clippy`, `layers`, `panel-commands`, `test-binaries`, `script-hosts`,
+  `scorecard`); nextest 29309/29310 (94 skipped) — единственный red известный
+  средовой `automation::it mcp_wait::a_waited_command_reports_progress_serves_other_calls_and_cancels_cleanly`
+  (not enough working memory, не merge-блокер). После red отдельно:
+  `panic_hunt` 8/8 (2 skipped), `doctest`, `wasm` (23 крейта + `io --features
+  heif`), `i18n` — passed.
+- `collab/integration-main-candidate` FF на ту же голову, обе ветки в форке
+  `copoka/photocraft`; PR #16984 (`732ed0b7d2`), #16985 (`5173eecf01`),
+  #21782 (`1665a2c016`) — OPEN, MERGEABLE.
+- Дальше: re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 (Next
+  session §1); новый дрейф `origin/main` — рутинный пункт.
+
 ## 5.74 — 2026-12-18 — дрейф main `b61fff1bd1` (+16 после `6e693f8842`), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
 
 - Дрейф `origin/main` `b61fff1bd1` (+16 после `6e693f8842`, включая `88fae07c63`
