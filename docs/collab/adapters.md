@@ -738,11 +738,41 @@
   напрямую остаются прежним whole-value путём (undo после слияния отказывает
   по `same_text_fields`, ADR-0010 §3).
 
+## Двадцать шестой инкремент (2026-12-18, `collab/increment26-codec`)
+
+- Производственный документный кодекс `.pcraft` стал общим для всех концов
+  конверта: `photocraft_io::collab_codec::codec_factory()` — одна фабрика для
+  кабинетного листенера (`Server::bind` ставит `FormatCodec` по умолчанию,
+  `bind_with` оставляет кодекс тестам), `collab_host`, e2e-комнаты и браузерной
+  полосы. Раньше `Server::bind` и `collab_host` шли с `NoCodec`, поэтому
+  structural-дельта и join из компактного журнала в продукте отвергались.
+- `WireChanges::structure` несёт structural-шаг через конверт,
+  `ServerMsg::Joined::document` — `.pcraft`-образ документа из компактного
+  журнала. `DocSession::{join_from,reconnect}` усваивают документ в ответе join
+  (`rebuild`); `BrowserSession` на `Resync` в join с кодексом один раз повторяет
+  join **без `since`** и усваивает документ. Битый образ отказывается
+  (`Codec`/`Unsupported`) и помечает `needs_reload`, половинчатое состояние не
+  применяется.
+- Граница контракта: в пине `craft-live`/`craft-crdt` `83724dbd` общий контракт
+  несёт только текстовую половину (`craft_live::Texts`); документного кодека в
+  нём нет, поэтому trait `DocumentCodec` (L2→L3, `.pcraft` из `format`) остаётся
+  швом, а общим для продукта стал его производственный экземпляр и фабрика;
+  замена самого трейта контрактом `craft-libs` — на re-pin (Next session §1).
+- Conformance: адаптер **119 it + 16 unit** (+4), io `collab_codec` **7/7**
+  (+2: production structural round-trip, join-after-compaction через `reconnect`
+  без `since`, отказ пустого/мусорного/усечённого образа и битого structural);
+  сервер **9 it + 2 unit** (+1: листенер с `FormatCodec`, structural и join из
+  документа через сокет); fmt, clippy `-D warnings`, `xtask layers` 31/31,
+  `cargo check -p photocraft-web --features collab` — чисто.
+- Гейт `agents` (gate-env) на `c08285ad4e`: lint 8/8 ok; nextest **29208/29210**
+  (94 skipped), red — средовой `mcp_wait` и флейк `ui-egui object_selection…` под
+  нагрузкой (изолированно 3/3 ok, 1.2–1.4 с); panic_hunt 8/8, doctest, wasm, i18n — passed.
+
 ## Что осталось до Phase 1 (по возрастанию цены)
 
 | шаг | где |
 |---|---|
-| Замена локального `DocumentCodec` общим контрактом `craft-crdt`/`craft-libs#160` (текстовая половина — инкремент 24) | контракты |
+| Документный кодекс общего контракта `craft-libs` (в пине `83724dbd` — только текстовая половина; производственная фабрика и конверт закрыты инкрементом 26, текст — 24) | контракты |
 | Развёртывание кабинета: сертификат, ключ, каталог `CommitStore`, адрес листенера | деплой кабинета |
 
 Закрыто кодом и гейтами: production-`CommitSink` и коммиты на диске (5.41),

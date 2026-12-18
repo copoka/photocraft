@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.72 — 2026-12-18 — инкремент 26: документный кодекс на всех концах конверта, join из компактного журнала без since
+
+- Код `collab/increment26-codec` (`c08285ad4e`): `photocraft_io::collab_codec::codec_factory()`
+  — одна производственная фабрика `FormatCodec` для кабинетного листенера
+  (`Server::bind` ставит `.pcraft`-кодекс по умолчанию; `bind_with` оставляет выбор),
+  host/e2e примеров и браузерной полосы. Раньше `Server::bind` и `collab_host` шли
+  с `NoCodec`, поэтому structural-шаг и join из документа в продукте отвергались.
+- Конверт: `WireChanges::structure` несёт structural-шаг, `Joined::document` —
+  `.pcraft`-образ из компактного журнала. `DocSession::{join_from,reconnect}`
+  усваивают документ в ответе join (`rebuild`); `BrowserSession` на `Resync` в join
+  с кодексом делает один повтор без `since`. Битый образ отказывается кодеком
+  (`Unsupported`) и ставит `needs_reload`; половина состояния не применяется.
+- Пины `craft-live`/`craft-crdt` `83724dbd` и `.github` не тронуты; в пине общий
+  контракт несёт только текстовую половину (`craft_live::Texts`), документного
+  кодека в нём нет — trait `DocumentCodec` (L2→L3) остаётся швом, общим стал
+  производственный экземпляр и фабрика; замена трейта — на re-pin (Next §1).
+- Conformance: адаптер **119 it + 16 unit** (+4: structural через `WireChanges`
+  JSON, join-after-compaction в браузерном `reopen`, отказ битого образа,
+  `needs_reload`); io `collab_codec` **7/7** (+2: production `FormatCodec`
+  structural round-trip, join-after-compaction через `reconnect` без `since`,
+  отказ пустого/мусорного/усечённого образа и битого structural); сервер
+  **9 it + 2 unit** (+1: листенер с `FormatCodec`, structural и join из документа
+  через сокет); fmt, clippy, layers 31/31, web check — чисто.
+- Гейт `agents` (gate-env) на `c08285ad4e`: lint 8/8 ok; nextest **29208/29210**
+  (94 skipped), два red — средовой `mcp_wait` и флейк под нагрузкой
+  `ui-egui object_selection…the_canvas_tints…` (изолированно **3/3** ok, 1.2–1.4 с);
+  отдельно panic_hunt **8/8** (2 skipped), doctest, wasm (23 + io heif), i18n — passed.
+- Push: `fork/collab/increment26-codec`; truth `collab/integration` = FF кода + docs;
+  `collab/integration-main-candidate` FF = та же голова; PR #16984/#16985/#21782 — MERGEABLE.
+
 ## 5.71 — 2026-12-18 — дрейф main `4e8c36ad60` (+8), truth в форке; гейт: средовой `mcp_wait`, остальные шаги зелёные
 
 - `origin/main` ушёл на 8 коммитов от truth `92b14a84b2` (21 файл,
@@ -1916,7 +1946,7 @@
 
 ## Next session
 
-Truth `collab/integration` несёт инкременты 21–25 и записи 5.51–5.57: приёмка
+Truth `collab/integration` несёт инкременты 21–26 и записи 5.51–5.72: приёмка
 `docs/collab/acceptance.md` закрыта **8/8**, браузерный стенд `e2e` даёт 3×3
 (Chromium/Firefox/WebKit), стор кабинета хранит историю коммитов
 (`latest`/`versions`/`read`), текст слоя идёт через общий `craft_live::Texts`
@@ -1930,7 +1960,9 @@ storytold-пин `a7dccb62`; PR #16984/#16985/#21782 не менялись. Ге
 отдельного замера.
 
 1. Re-pin `craft-live`/`craft-crdt` на смерженные #8139/#8201 — отдельный срез;
-   сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold.
+   сейчас ADR-0016 §3 форк `83724dbd`, остальные `craft-*` — storytold. С re-pin
+   проверить, несёт ли общий контракт документный кодекс: в `83724dbd` только
+   `craft_live::Texts`, `DocumentCodec` остаётся швом L2→L3 (5.72).
 2. Дрейф `origin/main` — рутинный пункт: merge, `.github` не менять, гейт,
    push ключом форка; 2026-12-15 merge `3b6bb496b5` (`6e29001028`, +113),
    `5e923d13c2` (`d884570d2`, +63; merge
