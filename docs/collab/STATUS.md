@@ -2,6 +2,28 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.79 — 2026-12-18 — дрейф main `76fc61a09` (+16 после `4daff3599`), truth в форке; гейт: lint 8/8, nextest 29748/29752 (средовой `mcp_wait` + 3 upstream red `effects_multi`), прочие шаги passed
+
+- Дрейф `origin/main` `76fc61a09` (+16 после `4daff3599`, 9 файлов +88/−24:
+  merge #15412 и #16152 — floating Mixer Brush regression и parity-доки) сведён
+  merge-коммитом `--no-ff` `b729bea9f8` в `collab/integration`; конфликтов 0,
+  `.github` побайтно `fork/main`, пины `craft-live`/`craft-crdt`
+  `copoka/craft-libs@83724dbd` и storytold `78a6d780` не тронуты.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`, `RUST_TEST_THREADS=8`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`, `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`):
+  lint 8/8 ok (`fmt`, `egui-fork`, `clippy`, `layers`, `panel-commands`,
+  `test-binaries`, `script-hosts`, `scorecard`); nextest **29748/29752** (94 skipped) —
+  4 red: `photocraft-automation::it mcp_wait` (известный средовой флейк) и 3
+  `photocraft-io::it effects_multi` (унаследованы от базы `4daff3599`,
+  воспроизведены на чистом `origin/main` в 5.78; этот дрейф `crates/io` не трогает);
+  шаги после `test` отдельно: `panic_hunt` 8/8 (2 skipped), `doctest`, `wasm`,
+  `i18n` — passed.
+- Push в форк `copoka/photocraft`: `collab/integration` = merge `b729bea9f8` +
+  этот docs-коммит, `collab/integration-main-candidate` FF на ту же голову;
+  #16984 (`732ed0b7d2`), #16985 (`5425b1d7df`), #21782 (`1665a2c016`) — open,
+  головы не двигались.
+
 ## 5.78 — 2026-12-18 — дрейф main `4daff3599` (+811 после `bc15a8f04`), truth в форке; гейт: lint 8/8, nextest 29747/29750 (3 upstream red `effects_multi`), прочие шаги passed
 
 - Дрейф `origin/main` `4daff3599` (+811 после `bc15a8f04`, 431 файл +20144/−1775:
