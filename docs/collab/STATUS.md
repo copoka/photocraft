@@ -2,6 +2,33 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.80 — 2026-12-21 — дрейф main `2481bfc95c` (+987 после `76fc61a09`), truth в форке; гейт 13/13 зелёный, nextest 30459/30459
+
+- Дрейф `origin/main` `2481bfc95c` (+987 после `76fc61a09`, 717 файлов
+  +31229/−4542: интеграционные батчи и #26522; апстрим поднял пины
+  storytold/craft-libs `78a6d780` → `e90ddedd` и storytold/egui `2d57eb58` →
+  `600b52a4`, включая `craft-pdf::raster::Options::hard_edges` в
+  `crates/io/src/pdf_import.rs`) сведён merge-коммитом `--no-ff` `b1e5d60ecd`
+  в `collab/integration`.
+- Конфликты: `Cargo.toml` — структура truth (copoka `craft-live`/`craft-crdt`
+  `83724dbd` и `rustls`) с апстрим-ревом storytold `e90ddedd`/egui `600b52a4`
+  (вариант с `78a6d780` не собрался: `hard_edges` у `craft_pdf::raster::Options`
+  отсутствует); crate-пины `engine-core`/`ipp` на `e90ddedd`; `Cargo.lock`
+  пересобран `cargo fetch` (`114`/`14` записей `e90ddedd`/`600b52a4`, copoka
+  `83724dbd` — 2); `docs/scorecard.md` — апстрим-меню `707/709`, наши
+  `29 of 29` кратов. `.github` побайтно `fork/main`.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`): **13/13 passed**
+  (`fmt`, `egui-fork`, `clippy`, `layers`, `panel-commands`, `test-binaries`,
+  `script-hosts`, `scorecard --check`, `test` nextest **30459/30459** (95
+  skipped), `panic_hunt` 8/8, `doctest`, `wasm`, `i18n`); средовых red нет.
+- Push в форк `copoka/photocraft`: `collab/integration` = merge `b1e5d60ecd` +
+  этот docs-коммит, `collab/integration-main-candidate` FF; #16984
+  (`732ed0b7d2`), #16985 (`5425b1d7df`), #21782 (`1665a2c016`) — open,
+  MERGEABLE, головы не двигались.
+
 ## 5.79 — 2026-12-18 — дрейф main `76fc61a09` (+16 после `4daff3599`), truth в форке; гейт: lint 8/8, nextest 29748/29752 (средовой `mcp_wait` + 3 upstream red `effects_multi`), прочие шаги passed
 
 - Дрейф `origin/main` `76fc61a09` (+16 после `4daff3599`, 9 файлов +88/−24:
