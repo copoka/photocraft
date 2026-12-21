@@ -43,6 +43,8 @@ const PREFIX: &str = "image.adjustments.";
 pub(crate) struct HostedAdjustDialog {
     inner: FrameworkDialog<DialogValue, AdjustAsk>,
     exposure: Option<ExposureForm>,
+    /// Alt+P toggles the shared form's Preview, announced as Exposure's (#25745): Levels.
+    alt_p_preview: bool,
 }
 
 struct ExposureForm {
@@ -131,6 +133,12 @@ impl StackDialog for HostedAdjustDialog {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        if self.alt_p_preview && stack.top() == Some(self.inner.id()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
+            let preview = !self.inner.is_previewing();
+            let _ = self.inner.set_json_field(ui.ctx(), "preview", Value::Bool(preview));
+            let announcement = if preview { tl!("Preview on").to_string() } else { tl!("Preview off").to_string() };
+            announce(ui.ctx(), announcement, Politeness::Polite);
+        }
         let Some(form) = &mut self.exposure else { return self.inner.show(ui, stack) };
         let mut preview = self.inner.is_previewing();
         if stack.top() == Some(self.inner.id()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
@@ -746,7 +754,8 @@ fn build_setup(app: &mut PhotocraftApp, kind: &str, target: &ToneTarget, mode: C
                     None => HistSource::Layer(layer),
                 },
             };
-            let counted = tone::histograms(app, source, space);
+            let scope = if kind == "threshold" && matches!(source, HistSource::Layer(_)) { tone::HistScope::Selection } else { tone::HistScope::WholeInput };
+            let counted = tone::histograms_with_scope(app, source, space, scope);
             values::panel_histograms(&counted, space, gray, target.channel.as_ref())
         }
         _ => Vec::new(),
@@ -879,7 +888,7 @@ fn open_hosted(app: &mut PhotocraftApp, command: &str, recorded: Value, smart: O
         dialog = dialog.resizable(true).remember(SaveKey::new("photocraft.adjust.curves"));
     }
     let exposure = (kind == "exposure").then(|| ExposureForm { open: true, held: HeldAnswer::new(), comparing: false, canvas, setup: setup.clone() });
-    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure });
+    let id = app.framework.dialogs.open(HostedAdjustDialog { inner: dialog, exposure, alt_p_preview: kind == "levels" });
     app.adjust_open = Some(OpenAdjust {
         id,
         kind,
@@ -1367,3 +1376,7 @@ mod tests;
 #[cfg(test)]
 #[path = "photo_filter_reset_tests.rs"]
 mod photo_filter_reset_tests;
+
+#[cfg(test)]
+#[path = "adjust_editors/threshold_histogram_selection_tests.rs"]
+mod threshold_histogram_selection_tests;
