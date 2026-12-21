@@ -19,7 +19,7 @@ use photocraft_collab_adapter::{
 #[derive(Clone)]
 enum Slot {
     Doc(Box<Document>),
-    Step(StructuralDelta),
+    Step(Box<StructuralDelta>),
 }
 
 /// An in-memory codec shared by the two ends of a test wire.
@@ -86,12 +86,12 @@ impl DocumentCodec for MemoryCodec {
     }
 
     fn encode_structure(&mut self, delta: &StructuralDelta) -> Result<Vec<u8>, String> {
-        Ok(self.put(Slot::Step(delta.clone())))
+        Ok(self.put(Slot::Step(Box::new(delta.clone()))))
     }
 
     fn decode_structure(&mut self, bytes: &[u8]) -> Result<StructuralDelta, String> {
         match self.get(bytes)? {
-            Slot::Step(delta) => Ok(delta),
+            Slot::Step(delta) => Ok(*delta),
             Slot::Doc(_) => Err("the id names a document, not a structural step".to_owned()),
         }
     }
