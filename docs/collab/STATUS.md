@@ -2,6 +2,33 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.83 — 2026-12-21 — дрейф main `0c80f48517` (+21 после `0c925a8f21`), truth в форке; гейт 13/13, nextest 30578/30578
+
+- Дрейф `origin/main` `0c80f48517` (+21 после `0c925a8f21`: Clone Stamp/Clone
+  Source UI, Solid Color fill в Indexed/Bitmap, подтверждение удаления кисти,
+  меню слоя; 19 файлов +539/−21) сведён merge-коммитом `--no-ff`
+  `c6850db4da` в `collab/integration`;
+  конфликтов нет (merge-tree rc=0 до merge; диапазон дрейфа не трогал
+  `Cargo.toml`/`Cargo.lock`, `.github` и пины). `.github` побайтно `fork/main`
+  (diff пуст), пины `copoka/craft-libs@83724dbd` и storytold `e90ddedd` не
+  тронуты.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`): первый заход — 4 red
+  (`image_assets_refuse_unreadable_scratch_tiles`, 3 × `camera_raw_scope`):
+  среда хоста, `/tmp` на корне 95% (50G при резерве 5% ≈ 50.3G, spilling
+  paused); освобождены 28G своего `target/debug/examples` на хосте (78G
+  свободно), перезапуск — **13/13 passed** (`fmt`, `egui-fork`, `clippy`,
+  `layers`, `panel-commands`, `test-binaries`, `script-hosts`, `scorecard`,
+  `test` nextest **30578/30578** (95 skipped, 2 slow), `panic_hunt` 8/8,
+  `doctest`, `wasm`, `i18n`); средовых `mcp_wait`/`a_wait_dropped`/`move_ui`
+  в прогоне нет.
+- Push в форк `copoka/photocraft`: `collab/integration` = merge `c6850db4da` +
+  этот docs-коммит, `collab/integration-main-candidate` FF; #16984
+  (`732ed0b7d2`), #16985 (`5425b1d7df`), #21782 (`1665a2c016`) — open,
+  merge-tree против `origin/main` rc=0 (MERGEABLE), головы не двигались.
+
 ## 5.82 — 2026-12-21 — дрейф main `0c925a8f21` (+6 после `de3ef4ca1`), truth в форке; гейт 13/13, nextest 30563/30563
 
 - Дрейф `origin/main` `0c925a8f21` (+6 после `de3ef4ca1`, carried
@@ -2202,7 +2229,8 @@ Truth `collab/integration` несёт инкременты 21–26 и запис
 (`latest`/`versions`/`read`), текст слоя идёт через общий `craft_live::Texts`
 (`TextStore`/`TextEdit`, пин `copoka/craft-libs` `83724dbd`), и этот стор
 постоянный в `SessionCore`/`Room` (третья конкурентная строка сливается).
-`.github` побайтно `fork/main`; drift-merge `cfd037164e` (`0c925a8f21`, +6)
+`.github` побайтно `fork/main`; drift-merge `c6850db4da` (`0c80f48517`, +21; до него `cfd037164e`,
+`0c925a8f21`, +6)
 влит (behind 0; до него `c4e8b70469` (`de3ef4ca1`, +120), `b1e5d60ecd` (`2481bfc95c`, +987), `3b6bb496b5`
 (`6e29001028`, +113), `5e923d13c2` (`d884570d2`, +63), `b5bbd3adba`
 (`fa48a11149`), `b8998bb3b8`, `0060e77311`, `1a14529c45`, `506e2f4b5e`),
