@@ -2,6 +2,26 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.81 — 2026-12-21 — дрейф main `de3ef4ca1` (+120 после `2481bfc95c`), truth в форке; гейт 13/13, nextest 30558/30558
+
+- Дрейф `origin/main` `de3ef4ca12` (+120 после `2481bfc95c`, carried
+  `2cf70e157e`; 99 файлов +3477/−260) сведён merge-коммитом `--no-ff`
+  `c4e8b70469` в `collab/integration`; конфликтов нет (merge-tree rc=0 до
+  merge; диапазон дрейфа не трогал `Cargo.toml`/`Cargo.lock`, `.github` и пины).
+  `.github` побайтно `fork/main`, пины `copoka/craft-libs@83724dbd` и storytold
+  `e90ddedd` не тронуты.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`): **13/13 passed**
+  (`fmt`, `egui-fork`, `clippy`, `layers`, `panel-commands`, `test-binaries`,
+  `script-hosts`, `scorecard`, `test` nextest **30558/30558** (95 skipped),
+  `panic_hunt` 8/8, `doctest`, `wasm`, `i18n`); средовых red нет.
+- Push в форк `copoka/photocraft`: `collab/integration` = merge `c4e8b70469` +
+  этот docs-коммит, `collab/integration-main-candidate` FF; #16984
+  (`732ed0b7d2`), #16985 (`5425b1d7df`), #21782 (`1665a2c016`) — open,
+  MERGEABLE, головы не двигались.
+
 ## 5.80 — 2026-12-21 — дрейф main `2481bfc95c` (+987 после `76fc61a09`), truth в форке; гейт 13/13 зелёный, nextest 30459/30459
 
 - Дрейф `origin/main` `2481bfc95c` (+987 после `76fc61a09`, 717 файлов
@@ -2159,8 +2179,9 @@ Truth `collab/integration` несёт инкременты 21–26 и запис
 (`latest`/`versions`/`read`), текст слоя идёт через общий `craft_live::Texts`
 (`TextStore`/`TextEdit`, пин `copoka/craft-libs` `83724dbd`), и этот стор
 постоянный в `SessionCore`/`Room` (третья конкурентная строка сливается).
-`.github` побайтно `fork/main`; drift-merge `3b6bb496b5` (`6e29001028`, +113)
-влит (behind 0; до него `5e923d13c2` (`d884570d2`, +63), `b5bbd3adba`
+`.github` побайтно `fork/main`; drift-merge `c4e8b70469` (`de3ef4ca1`, +120)
+влит (behind 0; до него `b1e5d60ecd` (`2481bfc95c`, +987), `3b6bb496b5`
+(`6e29001028`, +113), `5e923d13c2` (`d884570d2`, +63), `b5bbd3adba`
 (`fa48a11149`), `b8998bb3b8`, `0060e77311`, `1a14529c45`, `506e2f4b5e`),
 storytold-пин `a7dccb62`; PR #16984/#16985/#21782 не менялись. Гейт на `agents` идёт с потолком 8
 тестовых процессов (`NEXTEST_TEST_THREADS=8`, 5.53) — не убирать без
