@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.85 — 2026-12-21 — дрейф main `9142c21e5b` (+722 после `106272c776`), truth и #16985 в форке; гейт 13/13, nextest 30999/30999
+
+- Дрейф `origin/main` `9142c21e5b` (+722 после `106272c776`, 395 файлов
+  +18382/−1560; `Cargo.toml`/`Cargo.lock`, `crates/engine-core/src/lib.rs`)
+  сведён merge-коммитом `--no-ff` `b162ebe159` в `collab/integration`;
+  конфликты `Cargo.toml`/`Cargo.lock` разрешены деревом truth, пин storytold
+  `craft-*` поднят `16560b94` → `1ae89033` (`de92e1647a`, исправил 3 red по
+  экспорту; egui `600b52a4`), пин `copoka/craft-libs@83724dbd`
+  (`craft-live`/`craft-crdt`) цел; `0b951ae99a` — Box `Slot::Step` в
+  `crates/collab-adapter/tests/it/codec.rs` (clippy `large_enum_variant`).
+  `.github` побайтно `fork/main` (diff пуст).
+- `collab/adapter` (PR #16985): merge `9142c21e5b` в `5425b1d7df` —
+  `86725f4377`, конфликт `crates/engine-core/src/lib.rs` снят сохранением обеих
+  сторон (`EditObserver`/`edit_observers`); `docs/scorecard.md` перегенерирован
+  `9eb5be8502` (28 из 28 крейтов: первый гейт упал на `scorecard`, остальные
+  шаги не запускались).
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`): truth `de92e1647a` —
+  **13/13 passed**, nextest **30999/30999** (95 skipped), средовых red нет
+  (`image_assets_scratch` прошёл при 118G свободного `/`); adapter `9eb5be8502`
+  — **13/13 passed**, nextest **30918/30918** (95 skipped), средовых red нет.
+- Push в форк `copoka/photocraft`: `collab/integration` и
+  `collab/integration-main-candidate` = этот docs-коммит поверх `de92e1647a`,
+  `collab/adapter` = `9eb5be8502`; #16984 (`732ed0b7d2`), #16985
+  (`9eb5be8502`), #21782 (`1665a2c016`) — open, MERGEABLE.
+- Следующий дрейф — `origin/main` `3ec70f9486` (+76 после `9142c21e5b`, 65
+  файлов +3505/−391; merge-tree в truth и adapter чистый) — в очередь.
+
 ## 5.84 — 2026-12-21 — дрейф main `106272c776` (+8 после `0c80f48517`), truth в форке; гейт 13/13, nextest 30584/30584
 
 - Дрейф `origin/main` `106272c776` (+8 после `0c80f48517`: Window › Agent
@@ -2264,7 +2294,7 @@ Truth `collab/integration` несёт инкременты 21–26 и запис
 влит (behind 0; до него `c4e8b70469` (`de3ef4ca1`, +120), `b1e5d60ecd` (`2481bfc95c`, +987), `3b6bb496b5`
 (`6e29001028`, +113), `5e923d13c2` (`d884570d2`, +63), `b5bbd3adba`
 (`fa48a11149`), `b8998bb3b8`, `0060e77311`, `1a14529c45`, `506e2f4b5e`),
-storytold-пин `a7dccb62`; PR #16984/#16985/#21782 не менялись. Гейт на `agents` идёт с потолком 8
+storytold-пин `1ae89033` (egui `600b52a4`), #16985 head `9eb5be8502`; следующий дрейф — `3ec70f9486` (+76, merge-tree чистый). Гейт на `agents` идёт с потолком 8
 тестовых процессов (`NEXTEST_TEST_THREADS=8`, 5.53) — не убирать без
 отдельного замера.
 
