@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.84 — 2026-12-21 — дрейф main `106272c776` (+8 после `0c80f48517`), truth в форке; гейт 13/13, nextest 30584/30584
+
+- Дрейф `origin/main` `106272c776` (+8 после `0c80f48517`: Window › Agent
+  panel на общем `craft-agent` (#26754/#26755), 30 файлов +964/−175; апстрим
+  поднял пин storytold/craft-libs на `16560b94`) сведён merge-коммитом
+  `--no-ff` `d5c5e98aea` в `collab/integration`; конфликты `Cargo.toml`,
+  `Cargo.lock`, `docs/scorecard.md` разрешены деревом truth (плюс
+  `crates/engine-core/Cargo.toml`, `crates/ipp/Cargo.toml` возвращены к
+  truth-пину). `.github` побайтно `fork/main` (diff пуст).
+- С truth-пином `e90ddedd` новый код не собирается: `cargo check` — «craft
+  does not have that feature `agent`». Коммитом `7ea6ed1c3e` пин storytold
+  `craft-*` поднят `e90ddedd` → `16560b94` (craft-libs main, содержит
+  `craft-agent`, #10194); пин `copoka/craft-libs@83724dbd`
+  (`craft-live`/`craft-crdt`) сохранён, egui-пин `600b52a4` не тронут;
+  `Cargo.lock` обновлён минимально (только source craft-libs и новые
+  `craft-agent`/`craft-mcp`). Коммит `2aae90a617` — счётчик Automation
+  `707/709` → `708/710` в `docs/scorecard.md` (Reliability 29/29), совпал с
+  `cargo xtask scorecard`.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`): первый заход остановлен
+  на `scorecard` (устаревший счётчик); после правки — **13/13 passed**
+  (`fmt`, `egui-fork`, `clippy`, `layers`, `panel-commands`, `test-binaries`,
+  `script-hosts`, `scorecard`, `test` nextest **30584/30584** (95 skipped,
+  2 slow), `panic_hunt` 8/8, `doctest`, `wasm`, `i18n`); средовых red нет.
+- Push в форк `copoka/photocraft`: `collab/integration` = `2aae90a617` + docs,
+  `collab/integration-main-candidate` FF; PR #16984 (`732ed0b7d2`), #16985
+  (`5425b1d7df`), #21782 (`1665a2c016`) — open, MERGEABLE (gh), головы те же.
+
 ## 5.83 — 2026-12-21 — дрейф main `0c80f48517` (+21 после `0c925a8f21`), truth в форке; гейт 13/13, nextest 30578/30578
 
 - Дрейф `origin/main` `0c80f48517` (+21 после `0c925a8f21`: Clone Stamp/Clone
