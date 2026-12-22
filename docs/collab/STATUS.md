@@ -22,6 +22,9 @@
   `test-binaries`, `script-hosts`, `scorecard`, `test` nextest
   **31121/31121** (2 slow, 95 skipped), `panic_hunt` 8/8, `doctest`, `wasm`,
   `i18n`); средовых red нет.
+- Гейт `collab/adapter` `1f31d07efc`: до `test` шаги прошли; `test` 31039/31040,
+  red — флейк тайминга `object_selection_show_all_tests::the_canvas_tints_every_
+  object_with_no_pointer_in_the_overlay_opacity` (18.6 с; изолированно PASS).
 - Push в форк `copoka/photocraft`: `collab/integration` и
   `collab/integration-main-candidate` = этот docs-коммит поверх `e6b3b2d35a`,
   `collab/adapter` = `1f31d07efc`; #16984 (`732ed0b7d2`), #16985
