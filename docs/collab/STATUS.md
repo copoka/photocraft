@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.87 — 2026-12-22 — дрейф main `e6f1498314` (+112 после `fab15bf783`), truth и #16985 в форке; гейт 13/13, nextest 31203/31203
+
+- Дрейф `origin/main` `e6f1498314` (+112 после `fab15bf783`, 91 файл
+  +3481/−271; merge #24771, #27121, #26948, #26767) сведён merge-коммитом
+  `--no-ff` `7fefbf2366` в `collab/integration`; единственный конфликт
+  `docs/scorecard.md` снят сохранением обеих сторон: апстримное
+  «709 of 710 menu items live (99.9%)» + наша строка надёжности «29 of 29
+  crates/roots». `.github` побайтно `fork/main` (diff пуст); пины
+  `copoka/craft-libs@83724dbd` (`craft-live`/`craft-crdt`), `rustls` и
+  storytold `38719a0d` не тронуты; `Cargo.toml`/`Cargo.lock` без диффа к
+  truth-родителю (апстрим их не менял).
+- `collab/adapter` (PR #16985): merge `e6f1498314` — `dd89913b53`, тот же
+  конфликт `docs/scorecard.md` снят тем же правилом (automation 709 + наша
+  «28 of 28» этого дерева), `.github` побайтно `fork/main`, пины/`Cargo.*`
+  без диффа к `1f31d07efc`.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`): truth `7fefbf2366` —
+  **13/13 passed**, nextest **31203/31203** (3 slow, 95 skipped); adapter
+  `dd89913b53` — **13/13 passed**, nextest **31122/31122** (5 slow, 95 skipped);
+  известный флейк `object_selection_show_all_tests::the_canvas_tints_every_object_
+  with_no_pointer_in_the_overlay_opacity` прошёл в самом гейте (1.6 с),
+  изолированный перезапуск не понадобился.
+- Push в форк `copoka/photocraft`: `collab/integration` и
+  `collab/integration-main-candidate` = этот docs-коммит поверх `7fefbf2366`,
+  `collab/adapter` = `dd89913b53`; #16984 (`732ed0b7d2`), #16985
+  (`dd89913b53`), #21782 (`1665a2c016`) — open, MERGEABLE (gh).
+- Следующий дрейф — новый `origin/main`.
+
 ## 5.86 — 2026-12-22 — дрейф main `fab15bf783` (+126 после `9142c21e5b`), truth и #16985 в форке; гейт 13/13, nextest 31121/31121
 
 - Дрейф `origin/main` `fab15bf783` (+126 после `9142c21e5b`, 99 файлов
