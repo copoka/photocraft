@@ -2,6 +2,36 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.88 — 2026-12-22 — дрейф main `6c3c8d2846` (+101) и docs-only `a757013aae`; truth и #16985 в форке; гейт 13/13, nextest 31294/31294
+
+- Дрейф `origin/main` `6c3c8d2846` (+101 после `e6f1498314`, 99 файлов
+  +3681/−323; merge #27439 и др.) сведён merge-коммитом `--no-ff`
+  `fcb39bcfe6` в `collab/integration`, затем `docs/scorecard.md`
+  перегенерирован `462820d71c` (reliability `29/29`, automation `709/710`);
+  поверх влит docs-only `a757013aae` (PR #27616, scorecard 283→284) —
+  merge `40567ba1af` с деревом, тождественным `462820d71c` (гейт покрывает
+  это дерево).
+- `.github` побайтно `fork/main` (diff пуст); пины
+  `copoka/craft-libs@83724dbd` (`craft-live`/`craft-crdt`), `rustls` и
+  storytold `38719a0d` не тронуты; `Cargo.toml`/`Cargo.lock` без диффа к
+  truth-родителю (апстрим их не менял).
+- `collab/adapter` (PR #16985): merge `7605e7147c` (`dd89913b53` ×
+  `6c3c8d2846`), scorecard `bb33e364e0` (`28/28`), затем `a757013aae` —
+  merge `72b4f57947`, дерево тождественно `bb33e364e0`; `.github` побайтно
+  `fork/main`, пины целы.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`): truth `462820d71c` —
+  **13/13 passed**, nextest **31294/31294** (3 slow, 95 skipped),
+  panic_hunt 8/8, doctest/wasm (23 crates + io heif)/i18n ok; известные
+  средовые red не проявились.
+- Push в форк `copoka/photocraft`: `collab/integration` и
+  `collab/integration-main-candidate` = этот STATUS-коммит поверх
+  `40567ba1af`, `collab/adapter` = `72b4f57947`; #16984 (`732ed0b7d2`),
+  #16985, #21782 — open, MERGEABLE (gh).
+- Следующий дрейф — новый `origin/main`.
+
 ## 5.87 — 2026-12-22 — дрейф main `e6f1498314` (+112 после `fab15bf783`), truth и #16985 в форке; гейт 13/13, nextest 31203/31203
 
 - Дрейф `origin/main` `e6f1498314` (+112 после `fab15bf783`, 91 файл
