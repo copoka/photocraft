@@ -2,6 +2,32 @@
 
 Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
 
+## 5.86 — 2026-12-22 — дрейф main `fab15bf783` (+126 после `9142c21e5b`), truth и #16985 в форке; гейт 13/13, nextest 31121/31121
+
+- Дрейф `origin/main` `fab15bf783` (+126 после `9142c21e5b`, 99 файлов
+  +6171/−696; merge #26967) сведён merge-коммитом `--no-ff` `234f09be65` в
+  `collab/integration`; конфликт `Cargo.toml` снят сохранением пина
+  `copoka/craft-libs@83724dbd` (`craft-live`/`craft-crdt`) и `rustls`, при
+  этом storytold-пин `craft-*` идёт за upstream `1ae89033` → `38719a0d`
+  (egui `600b52a4` → `3825167f`). `Cargo.lock` авторомержился, кроме
+  `craft-web-host` (наш включённый feature `web-host`): `e6b3b2d35a` довёл
+  его до `38719a0d`. `.github` побайтно `fork/main` (diff пуст).
+- `collab/adapter` (PR #16985): merge `fab15bf783` — `1f31d07efc`, конфликтов
+  нет (Cargo.toml/Cargo.lock взяли апстрим-пин), `.github` побайтно `fork/main`.
+- Гейт `cargo xtask ci` на `agents` по gate-env (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `NEXTEST_TEST_THREADS=8`,
+  `RUST_TEST_THREADS=8`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-e56d2624`): truth `e6b3b2d35a` —
+  **13/13 passed** (`fmt`, `egui-fork`, `clippy`, `layers`, `panel-commands`,
+  `test-binaries`, `script-hosts`, `scorecard`, `test` nextest
+  **31121/31121** (2 slow, 95 skipped), `panic_hunt` 8/8, `doctest`, `wasm`,
+  `i18n`); средовых red нет.
+- Push в форк `copoka/photocraft`: `collab/integration` и
+  `collab/integration-main-candidate` = этот docs-коммит поверх `e6b3b2d35a`,
+  `collab/adapter` = `1f31d07efc`; #16984 (`732ed0b7d2`), #16985
+  (`1f31d07efc`), #21782 (`1665a2c016`) — open, MERGEABLE (gh).
+- Следующий дрейф — новый `origin/main`.
+
 ## 5.85 — 2026-12-21 — дрейф main `9142c21e5b` (+722 после `106272c776`), truth и #16985 в форке; гейт 13/13, nextest 30999/30999
 
 - Дрейф `origin/main` `9142c21e5b` (+722 после `106272c776`, 395 файлов
