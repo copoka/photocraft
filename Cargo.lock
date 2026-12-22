@@ -2866,7 +2866,7 @@ dependencies = [
 [[package]]
 name = "craft-web-host"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=1ae890335f453554f3c46e4f72fcb28c0ac8bb8e#1ae890335f453554f3c46e4f72fcb28c0ac8bb8e"
+source = "git+https://github.com/storytold/craft-libs?rev=38719a0d79162411776ddf5944e1c278b57c1863#38719a0d79162411776ddf5944e1c278b57c1863"
 dependencies = [
  "craft-host",
  "craft-platform",
